@@ -125,24 +125,6 @@ control propio):
    La Leyenda reordena Madrugada primero. **No reintroducir** fondos de
    color en celdas de datos de Horario/Por Turno/Ausencias sin releer
    esta nota.
-1b. **Hoja "Horario" reestructurada a turno x día, igual formato que "Por
-   Turno" (pedido explícito del usuario, 2026-10-31)**: dejó de ser
-   colaborador x día (1 fila fija por persona + columna "Día de descanso
-   fijo") — ahora es 1 fila por turno activo, en orden canónico
-   (Madrugada primero, Intermedio omitido si el equipo no lo tiene ese
-   mes), con los nombres de cada día agrupados en una sola celda (coma),
-   bajo el turno que de verdad les toca ese día — igual criterio que
-   "Por Turno", pero sin las sub-columnas por capacidad de esa hoja (acá
-   es un resumen de lectura, no la vista de edición por slot). Debajo de
-   los turnos van 4 filas de **estado** (Descanso, Feriado (Fape),
-   Vacaciones, Sin turno) calculadas día a día desde `grid` — muestran a
-   quién le toca cada una ESA semana en concreto (se ve, por ejemplo, el
-   feriado de un Fape puntual o unas vacaciones esa semana), no un dato
-   fijo repetido para todo el mes. Un turno sin nadie presente ese día
-   muestra "SIN COBERTURA" igual que "Por Turno" (coherente con la
-   alerta correspondiente en la hoja Alertas). **No reintroducir** la
-   fila fija por colaborador sin que el usuario lo pida — fue un cambio
-   de estructura explícito, no solo de estilo.
 2. **Bug corregido: drag and drop pisaba descanso/vacaciones/feriado sin
    avisar**. `_swapAssignments` hacía `grid[nameA][b.date] = b.shift`
    incondicionalmente — si `b.date` coincidía con el descanso fijo,
