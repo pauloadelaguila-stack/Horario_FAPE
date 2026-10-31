@@ -277,8 +277,12 @@ function sheetHorario(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
     const headerRow = row;
     ws.getCell(headerRow, 1).value = week.label;
     ws.getCell(headerRow, 2).value = 'Día de descanso fijo';
+    // Mismo criterio que sheetPorTurno: el feriado también se marca con un
+    // "★" en el propio texto de la cabecera (no solo con el color de
+    // fuente), para que las dos hojas se vean igual.
     weekDates.forEach((d, j) => {
-      ws.getCell(headerRow, 3 + j).value = `${d}\n${wd(d)}`;
+      const isHoliday = has(data.holidays, d);
+      ws.getCell(headerRow, 3 + j).value = `${d}\n${wd(d)}` + (isHoliday ? ' ★' : '');
     });
     styleHeaderRow(ws, headerRow, nCols);
     // El feriado se marca en rojo y negrita por encima del estilo de
@@ -290,10 +294,14 @@ function sheetHorario(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
     row += 1;
 
     for (const p of employees) {
+      // Fila "header-like" (igual que sheetPorTurno: fondo neutro, sin
+      // color de turno, alineada igual que la etiqueta de turno de esa
+      // hoja — LEFT, no el default de Excel).
       const nameCell = ws.getCell(row, 1);
       nameCell.value = `${p} (${data.employee_types[p] ?? ''})`;
       nameCell.fill = ROW_HEADER_FILL;
       nameCell.font = ROW_HEADER_FONT;
+      nameCell.alignment = LEFT;
       nameCell.border = BORDER;
       const rc = ws.getCell(row, 2);
       rc.value = restDays[p] ?? '';
@@ -307,6 +315,7 @@ function sheetHorario(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
         cell.alignment = CENTER;
         cell.border = BORDER;
       });
+      ws.getRow(row).height = 34;
       row += 1;
     }
 

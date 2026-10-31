@@ -125,6 +125,18 @@ control propio):
    La Leyenda reordena Madrugada primero. **No reintroducir** fondos de
    color en celdas de datos de Horario/Por Turno/Ausencias sin releer
    esta nota.
+1b. **Hoja "Horario" homologada al formato de "Por Turno" (confirmado
+   2026-10-31)**: la cabecera de un día feriado también lleva el sufijo
+   `★` en el propio texto (antes solo cambiaba el color de fuente, "Por
+   Turno" ya tenía el `★`); la celda de nombre+tipo de cada fila usa
+   `alignment = LEFT` (antes quedaba con la alineación default de Excel,
+   no la `LEFT` que sí tiene la etiqueta de turno en "Por Turno"); la
+   altura de cada fila de datos es `34` (igual que las filas de turno en
+   "Por Turno"), antes quedaba en la altura default. Si se vuelve a tocar
+   `sheetHorario` o `sheetPorTurno`, mantenerlas visualmente equivalentes
+   (mismos tokens de color/fuente, mismo criterio de feriado, misma
+   alineación de la columna "header-like") — es el pedido explícito del
+   usuario, no solo una preferencia de diseño.
 2. **Bug corregido: drag and drop pisaba descanso/vacaciones/feriado sin
    avisar**. `_swapAssignments` hacía `grid[nameA][b.date] = b.shift`
    incondicionalmente — si `b.date` coincidía con el descanso fijo,
