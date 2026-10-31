@@ -74,14 +74,37 @@ describe('buildWorkbook (ExcelJS, motor real)', () => {
     expect(text).toContain('Madrugada');
   });
 
-  it('Horario: una fila de encabezado + una por empleado, por cada semana', () => {
+  it('Horario: turno x día (mismo formato que Por Turno), con filas de estado por semana', () => {
     const ws = wb.getWorksheet('Horario')!;
-    // encabezado (con el rango de semana en la celda de esquina, ya no
-    // hay fila de título aparte — confirmado 2026-10-25) + 5 empleados +
-    // fila en blanco = 7 filas por semana; la última fila en blanco del
-    // todo no tiene ninguna celda escrita, así que ExcelJS no la cuenta
-    // en rowCount (no es un hueco real de datos).
-    expect(ws.rowCount).toBe(data.weeks.length * (2 + data.employees.length) - 1);
+    // Reestructurada 2026-10-31 (pedido explícito del usuario): ya no es
+    // colaborador x día, es turno x día como "Por Turno" — por semana: 1
+    // fila de encabezado + 1 por turno activo (3, sin Intermedio con este
+    // equipo de 5) + 4 filas de estado (Descanso/Feriado/Vacaciones/Sin
+    // turno) + fila en blanco; la última fila en blanco del todo no tiene
+    // ninguna celda escrita, así que ExcelJS no la cuenta en rowCount.
+    expect(data.active_shifts).toEqual(['Madrugada', 'Mañana', 'Tarde']); // sin Intermedio, equipo <= 5
+    const rowsPerWeek = 1 + data.active_shifts.length + 4 + 1;
+    expect(ws.rowCount).toBe(data.weeks.length * rowsPerWeek - 1);
+
+    // Primera semana: fila de encabezado con el rango en la esquina,
+    // luego Madrugada primero (orden canónico), luego Mañana y Tarde.
+    expect(ws.getCell(1, 1).value).toBe(data.weeks[0]!.label);
+    expect(ws.getCell(2, 1).value).toContain('Madrugada');
+    expect(ws.getCell(3, 1).value).toContain('Mañana');
+    expect(ws.getCell(4, 1).value).toContain('Tarde');
+    expect(ws.getCell(5, 1).value).toBe('Descanso');
+
+    // El nombre de cada día aparece bajo el turno que de verdad le toca
+    // ese día (cruzado contra `turnos_por_dia`, no inventado por el test).
+    const firstDay = data.weeks[0]!.dates[0]!;
+    const manana = (data.turnos_por_dia[firstDay]?.['Mañana'] ?? []).join(', ');
+    expect(ws.getCell(3, 2).value).toBe(manana);
+
+    // El descanso se lee día a día desde `grid` (no una columna fija):
+    // quien descansa el primer día de la semana aparece en la fila
+    // "Descanso" de esa columna.
+    const descansando = data.employees.filter((p) => data.grid[p]?.[firstDay] === 'Descanso');
+    expect(ws.getCell(5, 2).value).toBe(descansando.length > 0 ? descansando.join(', ') : '—');
   });
 
   it('Alertas: refleja la alerta límite conocida (2026-11-01, Madrugada)', () => {

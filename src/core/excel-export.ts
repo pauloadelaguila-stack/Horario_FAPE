@@ -12,6 +12,16 @@
  * que la tabla "Por turno" de la web. El patrón "fondo solo en
  * cabeceras/insignias, texto coloreado en celdas de datos" se aplicó a
  * TODAS las hojas, no solo a las que la web muestra hoy.
+ *
+ * "Horario" reestructurada 2026-10-31 (pedido explícito del usuario):
+ * dejó de ser colaborador x día (1 fila fija por persona + una columna
+ * de "día de descanso fijo") para pasar a turno x día, igual formato que
+ * "Por Turno" (filas por turno en orden canónico, Madrugada primero, los
+ * nombres de cada día agrupados bajo el turno que de verdad les toca ese
+ * día) — más unas filas de estado (Descanso/Feriado/Vacaciones/Sin
+ * turno) calculadas día a día desde `grid`, así que reflejan a quién le
+ * toca cada una ESA semana, no un dato fijo del mes completo. Ver nota
+ * en `sheetHorario`.
  */
 import ExcelJS from 'exceljs';
 import {
@@ -259,54 +269,103 @@ function sheetHoy(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
 }
 
 // ---------------------------------------------------------------------------
-// Horario (colaborador x día, agrupado por semana)
+// Horario (turno x día, agrupado por semana — mismo formato que "Por Turno",
+// confirmado 2026-10-31: filas por turno en orden canónico, Madrugada
+// primero, Intermedio omitido si el equipo no lo tiene activo ese mes; los
+// nombres de cada día aparecen bajo el turno que de verdad les toca ese
+// día, no en una fila fija por persona. Antes esta hoja era colaborador x
+// día con una columna "Día de descanso fijo" estática; ahora, igual que se
+// pidió, el descanso (y feriado/vacaciones) se calcula día a día — son
+// filas de estado adicionales debajo de los turnos que muestran a quién le
+// toca cada una ESA semana en concreto, no el día fijo del mes completo.
+// No duplicar el detalle de sub-columnas por capacidad de "Por Turno" aquí
+// a propósito: esta hoja es el resumen "quién trabaja/descansa cada día",
+// no la vista de edición por slot — los nombres de un turno/estado van
+// juntos en una sola celda, separados por coma.
 // ---------------------------------------------------------------------------
+const STATUS_ROWS: readonly string[] = [DESCANSO, FERIADO, VACACIONES, SIN_ASIGNAR];
+
 function sheetHorario(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
-  const employees = data.employees;
+  const shifts = data.active_shifts;
   const weeks = fallbackWeeks(data);
-  const restDays = data.rest_days;
 
   let row = 1;
   for (const week of weeks) {
     const weekDates = week.dates;
-    const nCols = 2 + weekDates.length;
+    const nCols = 1 + weekDates.length;
 
     // El rango de la semana va en la celda de esquina del encabezado
-    // (igual que la web: ya no hay una barra de título de semana aparte,
-    // confirmado 2026-10-25).
+    // (igual que "Por Turno"/la web: no hay una barra de título de semana
+    // aparte, confirmado 2026-10-25).
     const headerRow = row;
     ws.getCell(headerRow, 1).value = week.label;
-    ws.getCell(headerRow, 2).value = 'Día de descanso fijo';
+    const holidayCols: number[] = [];
     weekDates.forEach((d, j) => {
-      ws.getCell(headerRow, 3 + j).value = `${d}\n${wd(d)}`;
+      const isHoliday = has(data.holidays, d);
+      ws.getCell(headerRow, 2 + j).value = `${d}\n${wd(d)}` + (isHoliday ? ' ★' : '');
+      if (isHoliday) holidayCols.push(2 + j);
     });
     styleHeaderRow(ws, headerRow, nCols);
     // El feriado se marca en rojo y negrita por encima del estilo de
     // cabecera general (mismo criterio que la web: th.holiday-col).
-    weekDates.forEach((d, j) => {
-      if (has(data.holidays, d)) ws.getCell(headerRow, 3 + j).font = HOLIDAY_HEADER_FONT;
-    });
+    for (const c of holidayCols) ws.getCell(headerRow, c).font = HOLIDAY_HEADER_FONT;
     ws.getRow(headerRow).height = 30;
     row += 1;
 
-    for (const p of employees) {
-      const nameCell = ws.getCell(row, 1);
-      nameCell.value = `${p} (${data.employee_types[p] ?? ''})`;
-      nameCell.fill = ROW_HEADER_FILL;
-      nameCell.font = ROW_HEADER_FONT;
-      nameCell.border = BORDER;
-      const rc = ws.getCell(row, 2);
-      rc.value = restDays[p] ?? '';
-      rc.border = BORDER;
-      rc.alignment = CENTER;
+    // Filas de turno, en el orden canónico (Madrugada, Mañana, Intermedio
+    // si aplica, Tarde) — mismo criterio y mismo estilo "header-like" de
+    // fila (fondo neutro, no el color del turno) que "Por Turno".
+    for (const s of shifts) {
+      const labelCell = ws.getCell(row, 1);
+      labelCell.value = `${s}\n${SHIFT_HOURS[s] ?? ''}`;
+      labelCell.fill = ROW_HEADER_FILL;
+      labelCell.font = ROW_HEADER_FONT;
+      labelCell.alignment = LEFT;
+      labelCell.border = BORDER;
+
       weekDates.forEach((d, j) => {
-        const estado = data.grid[p]?.[d] ?? '';
-        const cell = ws.getCell(row, 3 + j);
-        cell.value = estado;
-        cell.font = estado === SIN_ASIGNAR ? DIM_FONT : fontColorFor(estado);
+        const people = data.turnos_por_dia[d]?.[s] ?? [];
+        const cell = ws.getCell(row, 2 + j);
+        if (people.length > 0) {
+          cell.value = people.join(', ');
+          cell.font = fontColorFor(s);
+        } else {
+          cell.value = 'SIN COBERTURA';
+          cell.font = GAP_FONT;
+        }
         cell.alignment = CENTER;
         cell.border = BORDER;
       });
+      ws.getRow(row).height = 34;
+      row += 1;
+    }
+
+    // Filas de estado (Descanso / Feriado / Vacaciones / Sin turno):
+    // calculadas día a día desde `grid`, así que reflejan a quién le toca
+    // realmente ESA semana (el feriado de un Fape o unas vacaciones que
+    // caigan ahí se ven igual, no solo el descanso fijo del mes completo).
+    for (const status of STATUS_ROWS) {
+      const labelCell = ws.getCell(row, 1);
+      labelCell.value = status;
+      labelCell.fill = ROW_HEADER_FILL;
+      labelCell.font = ROW_HEADER_FONT;
+      labelCell.alignment = LEFT;
+      labelCell.border = BORDER;
+
+      weekDates.forEach((d, j) => {
+        const names = data.employees.filter((p) => (data.grid[p]?.[d] ?? '') === status);
+        const cell = ws.getCell(row, 2 + j);
+        if (names.length > 0) {
+          cell.value = names.join(', ');
+          cell.font = fontColorFor(status);
+        } else {
+          cell.value = '—';
+          cell.font = DIM_FONT;
+        }
+        cell.alignment = CENTER;
+        cell.border = BORDER;
+      });
+      ws.getRow(row).height = 30;
       row += 1;
     }
 
@@ -314,9 +373,8 @@ function sheetHorario(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
   }
 
   const maxDays = Math.max(...weeks.map((w) => w.dates.length));
-  ws.getColumn(1).width = 26;
-  ws.getColumn(2).width = 14;
-  for (let j = 0; j < maxDays; j++) ws.getColumn(3 + j).width = 11;
+  ws.getColumn(1).width = 18;
+  for (let j = 0; j < maxDays; j++) ws.getColumn(2 + j).width = 18;
 }
 
 // ---------------------------------------------------------------------------
