@@ -1,0 +1,35 @@
+{
+  "name": "horarios-fape",
+  "version": "0.1.0",
+  "description": "Web Component (Lit) standalone para generar el horario mensual del equipo de TI. Sin backend: toda la lógica de negocio vive en el componente; los datos de entrada (equipo, feriados, fecha de inicio) llegan por propiedades.",
+  "type": "module",
+  "main": "./dist/horarios-fape.js",
+  "module": "./dist/horarios-fape.js",
+  "types": "./dist/horarios-fape.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/horarios-fape.d.ts",
+      "default": "./dist/horarios-fape.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json --emitDeclarationOnly && vite build",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "html-to-image": "^1.11.11",
+    "lit": "^3.2.1"
+  },
+  "devDependencies": {
+    "happy-dom": "^15.11.6",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.5"
+  }
+}

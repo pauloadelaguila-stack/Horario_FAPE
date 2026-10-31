@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>horarios-fape · dev harness</title>
+    <style>
+      body {
+        margin: 0;
+        background: #ffffff;
+      }
+    </style>
+  </head>
+  <body>
+    <horarios-fape id="horario"></horarios-fape>
+
+    <script type="module">
+      import '../src/components/horarios-fape.ts';
+
+      const el = document.getElementById('horario');
+
+      // Datos de ejemplo, equivalentes a DEFAULT_TEAM de app.py y a
+      // data/feriados_2026.json, del proyecto Python original — para
+      // probar el componente con algo parecido a los datos reales.
+      el.team = [
+        { nombre: 'Junior', tipo: 'Fape', disponible: true, correo: 'benriquez@farmaciasperuanas.pe', estado: 'Disponible' },
+        { nombre: 'Angela', tipo: 'Devos', disponible: true, correo: 'Angela.Saldana-DEVOSINC@farmaciasperuanas.pe', estado: 'Disponible' },
+        { nombre: 'Marco', tipo: 'Devos', disponible: true, correo: 'Marco.Rodriguez-DEVOSINC@farmaciasperuanas.pe', estado: 'Disponible' },
+        { nombre: 'Daniel', tipo: 'Devos', disponible: true, correo: 'Daniel.Chavez-DEVOSINC@farmaciasperuanas.pe', estado: 'Disponible' },
+        { nombre: 'Alfredo', tipo: 'Devos', disponible: true, correo: 'Alfredo.Ramirez-DEVOSINC@farmaciasperuanas.pe', estado: 'Disponible' },
+        { nombre: 'Patricia', tipo: 'Devos', disponible: true, correo: 'Patricia.Lopez-DEVOSINC@farmaciasperuanas.pe', estado: 'Disponible' },
+      ];
+      el.holidays = [
+        { fecha: '2026-01-01', nombre: 'Año Nuevo' },
+        { fecha: '2026-11-01', nombre: 'Día de Todos los Santos' },
+        { fecha: '2026-12-25', nombre: 'Navidad' },
+      ];
+      el.cyberDays = [
+        { fecha: '2026-11-02', nombre: 'CyberDay' },
+      ];
+    </script>
+  </body>
+</html>
