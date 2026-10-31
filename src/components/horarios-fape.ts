@@ -106,9 +106,20 @@ const TABS: [TabKey, string][] = [
  *     original). El componente sí muestra un input de fecha + botón
  *     "Generar Horario" (confirmado 2026-10-23) para poder regenerar sin
  *     depender de que el host reasigne la propiedad.
+ *   - `allow-team-editing` (atributo) / `allowTeamEditing` (propiedad,
+ *     default `false`): flag de DESARROLLO (confirmado 2026-10-31) —
+ *     cuando está en `true`, muestra un botón "👤 Equipo (dev)" para
+ *     agregar/quitar colaboradores sin pasar por el host, pensado para
+ *     probar el componente de forma aislada mientras no hay una app host
+ *     armada todavía. NO persiste ni se guarda en ningún lado: es una
+ *     copia local (`_team`) que se pierde si el host reasigna `team` o al
+ *     recargar la página. El plan es apagar este flag (dejarlo en
+ *     `false`, su default) en cuanto la app host PHP provea su propio
+ *     panel de equipo — no es un reemplazo de eso, ver nota en
+ *     `_renderTeamModal`.
  *
  * Es un componente CONTROLADO para `team`/`holidays`: no tiene panel de
- * edición de equipo interno, esa UI vive en la app host. `cyberDays` y
+ * edición de equipo PERSISTENTE, esa UI vive en la app host. `cyberDays` y
  * `startDate`, en cambio, tienen un pequeño control propio en el
  * componente (input de fecha + botón generar; modal de calendario para
  * marcar CyberDays) que parte del valor de la propiedad pero permite
@@ -118,8 +129,10 @@ const TABS: [TabKey, string][] = [
  *
  * UI: las 5 pestañas de la app original (Hoy/Horario/Por turno/Dashboard/
  * Alertas), port de `templates/index.html` + `static/app.js`. Lo único que
- * no se portó a propósito es el panel de edición del equipo (el componente
- * es controlado: esa UI vive en la app host, que reasigna `el.team`).
+ * no se portó a propósito es un panel de equipo PERSISTENTE — eso sigue
+ * viviendo en la app host, que reasigna `el.team`. El modal de
+ * `allowTeamEditing` es solo una herramienta de desarrollo no persistente,
+ * no esa pieza.
  */
 @customElement('horarios-fape')
 export class HorariosFape extends LitElement {
@@ -136,6 +149,13 @@ export class HorariosFape extends LitElement {
 
   @property({ attribute: 'start-date' })
   startDate?: string;
+
+  /** Flag de desarrollo (confirmado 2026-10-31, default `false`): muestra
+   * un botón para agregar/quitar colaboradores sin host. Ver nota en el
+   * docstring de la clase — no persiste, se pierde si el host reasigna
+   * `team` o al recargar. */
+  @property({ type: Boolean, attribute: 'allow-team-editing' })
+  allowTeamEditing = false;
 
   @state()
   private _logs: string[] = [];
@@ -226,6 +246,33 @@ export class HorariosFape extends LitElement {
    * copia, no `this.team`. */
   @state()
   private _team: Employee[] = [];
+
+  // --------------------------------------------------- modal Equipo (dev)
+  // Solo se renderiza si `allowTeamEditing` es true (ver docstring de la
+  // clase). Agrega/quita directamente sobre `_team` — mismo patrón que
+  // Vacaciones, así que ya dispara `generate()` vía `willUpdate` sin
+  // código adicional.
+  @state()
+  private _showTeamModal = false;
+
+  @state()
+  private _newMemberName = '';
+
+  @state()
+  private _newMemberTipo = 'Devos';
+
+  @state()
+  private _newMemberCorreo = '';
+
+  @state()
+  private _newMemberDisponible = true;
+
+  /** Advertencia del modal Equipo (nombre vacío/duplicado, o intento de
+   * dejar el equipo en 0) — banner temporal, mismo patrón que
+   * `_dragWarning`/`_calendarWarning`. */
+  @state()
+  private _teamWarning: string | null = null;
+  private _teamWarningTimer?: ReturnType<typeof setTimeout>;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -525,6 +572,168 @@ export class HorariosFape extends LitElement {
     this._showVacationModal = false;
   };
 
+  // ------------------------------------------------------- modal Equipo (dev)
+  private _showTeamWarning(message: string): void {
+    this._teamWarning = message;
+    clearTimeout(this._teamWarningTimer);
+    this._teamWarningTimer = setTimeout(() => {
+      this._teamWarning = null;
+    }, 3000);
+  }
+
+  private _openTeamModal = (): void => {
+    this._newMemberName = '';
+    this._newMemberTipo = 'Devos';
+    this._newMemberCorreo = '';
+    this._newMemberDisponible = true;
+    this._teamWarning = null;
+    this._showTeamModal = true;
+  };
+
+  private _closeTeamModal = (): void => {
+    this._showTeamModal = false;
+  };
+
+  private _onNewMemberNameInput = (e: Event): void => {
+    this._newMemberName = (e.target as HTMLInputElement).value;
+  };
+
+  private _onNewMemberTipoChange = (e: Event): void => {
+    this._newMemberTipo = (e.target as HTMLSelectElement).value;
+  };
+
+  private _onNewMemberCorreoInput = (e: Event): void => {
+    this._newMemberCorreo = (e.target as HTMLInputElement).value;
+  };
+
+  private _onNewMemberDisponibleChange = (e: Event): void => {
+    this._newMemberDisponible = (e.target as HTMLInputElement).checked;
+  };
+
+  /** Agrega un colaborador a `_team` (nunca a la propiedad pública
+   * `team` — mismo patrón que Vacaciones/CyberDays). Valida nombre no
+   * vacío y no duplicado (el motor usa el nombre como clave única en
+   * `grid`/`turnos_por_dia`/etc., un duplicado pisaría en silencio al
+   * existente). `dia_descanso` se deja sin asignar a propósito: el motor
+   * lo reparte solo, de forma balanceada, al generar. */
+  private _onAddMember = (): void => {
+    const nombre = this._newMemberName.trim();
+    if (!nombre) {
+      this._showTeamWarning('Escribe un nombre para el nuevo colaborador.');
+      return;
+    }
+    if (this._team.some((e) => e.nombre.trim().toLowerCase() === nombre.toLowerCase())) {
+      this._showTeamWarning(`Ya existe un colaborador llamado "${nombre}".`);
+      return;
+    }
+    const nuevo: Employee = {
+      nombre,
+      tipo: this._newMemberTipo,
+      disponible: this._newMemberDisponible,
+      correo: this._newMemberCorreo.trim() || undefined,
+    };
+    this._team = [...this._team, nuevo];
+    this._newMemberName = '';
+    this._newMemberCorreo = '';
+  };
+
+  /** Quita un colaborador de `_team`. Bloquea dejar el equipo en 0 — el
+   * motor no tiene ninguna regla de negocio pensada para ese caso (ver
+   * CLAUDE.md), así que no es un estado que la UI deba permitir alcanzar. */
+  private _onRemoveMember = (nombre: string): void => {
+    if (this._team.length <= 1) {
+      this._showTeamWarning('El equipo necesita al menos 1 colaborador.');
+      return;
+    }
+    this._team = this._team.filter((e) => e.nombre !== nombre);
+  };
+
+  private _renderTeamModal() {
+    return html`
+      <div class="modal-overlay" @click=${this._closeTeamModal}>
+        <div class="modal" @click=${this._stopPropagation}>
+          <div class="modal-header">
+            <h3>Equipo (herramienta de desarrollo)</h3>
+            <button class="modal-close" @click=${this._closeTeamModal} aria-label="Cerrar">✕</button>
+          </div>
+          <p class="hint">
+            Solo para probar el componente sin una app host todavía: agregar o quitar colaboradores
+            aquí NO se guarda en ningún lado — se pierde si el host reasigna <code>team</code> o al
+            recargar la página. La gestión real (alta/baja persistente) vive en la app host.
+          </p>
+          ${this._teamWarning ? html`<div class="drag-warning">⚠ ${this._teamWarning}</div>` : nothing}
+
+          <div class="team-list">
+            ${this._team.map(
+              (e) => html`
+                <div class="team-row">
+                  <span class="team-row-name">${e.nombre}</span>
+                  <span class="team-row-meta"
+                    >${e.tipo} · ${e.disponible ? 'Disponible' : 'No disponible'}${e.correo
+                      ? ` · ${e.correo}`
+                      : ''}</span
+                  >
+                  <button
+                    class="team-row-remove"
+                    title="Quitar ${e.nombre}"
+                    aria-label="Quitar ${e.nombre}"
+                    @click=${() => this._onRemoveMember(e.nombre)}
+                  >
+                    ✕
+                  </button>
+                </div>
+              `,
+            )}
+          </div>
+
+          <div class="vacation-fields">
+            <div class="field">
+              <label for="newMemberName">Nombre</label>
+              <input
+                type="text"
+                id="newMemberName"
+                .value=${this._newMemberName}
+                placeholder="Nombre del colaborador"
+                @input=${this._onNewMemberNameInput}
+              />
+            </div>
+            <div class="field">
+              <label for="newMemberTipo">Tipo</label>
+              <select id="newMemberTipo" .value=${this._newMemberTipo} @change=${this._onNewMemberTipoChange}>
+                <option value="Devos">Devos</option>
+                <option value="Fape">Fape</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="newMemberCorreo">Correo (opcional)</label>
+              <input
+                type="email"
+                id="newMemberCorreo"
+                .value=${this._newMemberCorreo}
+                placeholder="nombre@empresa.pe"
+                @input=${this._onNewMemberCorreoInput}
+              />
+            </div>
+            <div class="field field-checkbox">
+              <label for="newMemberDisponible">Disponible</label>
+              <input
+                type="checkbox"
+                id="newMemberDisponible"
+                .checked=${this._newMemberDisponible}
+                @change=${this._onNewMemberDisponibleChange}
+              />
+            </div>
+          </div>
+
+          <div class="modal-actions">
+            <button class="btn btn-ghost" @click=${this._closeTeamModal}>Cerrar</button>
+            <button class="btn btn-primary" @click=${this._onAddMember}>+ Agregar colaborador</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   render() {
     return html`
       <div class="app">
@@ -565,6 +774,11 @@ export class HorariosFape extends LitElement {
                 <button class="btn btn-ghost" ?disabled=${!this._result} @click=${this._openVacationModal}>
                   🌴 Vacaciones
                 </button>
+                ${this.allowTeamEditing
+                  ? html`
+                      <button class="btn btn-ghost" @click=${this._openTeamModal}>👤 Equipo (dev)</button>
+                    `
+                  : nothing}
                 <span class="toolbar-divider"></span>
                 <button class="btn btn-ghost" ?disabled=${!this._result} @click=${this._onExport}>
                   ⬇ Exportar a Excel
@@ -590,6 +804,7 @@ export class HorariosFape extends LitElement {
 
       ${this._showCyberModal && this._result ? this._renderCyberModal(this._result) : nothing}
       ${this._showVacationModal && this._result ? this._renderVacationModal(this._result) : nothing}
+      ${this._showTeamModal ? this._renderTeamModal() : nothing}
     `;
   }
 

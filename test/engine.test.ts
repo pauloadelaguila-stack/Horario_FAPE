@@ -134,3 +134,64 @@ describe('generateSchedule (motor real, equipo por defecto)', () => {
     expect(withExtra.employees).not.toContain('TBD');
   });
 });
+
+/**
+ * Bug corregido (confirmado 2026-10-31): con un equipo de más de 6
+ * personas disponibles sobra gente respecto a la capacidad total de los
+ * turnos grandes (banca, ver nota de `generateSchedule` sobre "equipo >
+ * capacidad total") — `searchBigShiftAssignment` exigía que no sobrara
+ * NADIE para aceptar una combinación, lo que nunca fallaba con 5 o 6
+ * personas (coincide exacto con la capacidad total) pero dejaba Mañana y
+ * Tarde sin NADIE los 35 días en cuanto el equipo creció a 7. Reproducido
+ * generando directo con el motor, sin pasar por la UI — no era un bug del
+ * componente, era del motor. Este describe cubre ese caso con las mismas
+ * validaciones de arriba, para que no vuelva a pasar inadvertido.
+ */
+describe('generateSchedule (motor real, equipo de 7 — banca)', () => {
+  const holidays = loadHolidays();
+  const equipoDe7: Employee[] = [...defaultEmployees(), { nombre: 'Patricia', tipo: 'Devos', disponible: true }, { nombre: 'Roberto', tipo: 'Devos', disponible: true }];
+  const result = runSchedule(equipoDe7, holidays);
+
+  it('activa Intermedio y reparte la capacidad total (6) entre las 7 personas disponibles (1 en banca por ciclo)', () => {
+    expect(result.active_shifts).toContain(INTERMEDIO);
+    const capacidadTotal = result.active_shifts.reduce((acc, s) => acc + (result.capacity[s] ?? 0), 0);
+    expect(capacidadTotal).toBe(6); // 1 Madrugada + 1 Intermedio + 2 Mañana + 2 Tarde
+  });
+
+  it('Mañana y Tarde (capacidad > 1) tienen gente asignada todos los días — no quedan en 0 por "sobrar" personas', () => {
+    for (const d of result.dates) {
+      for (const s of [MANANA, TARDE]) {
+        const n = result.turnos_por_dia[d]?.[s]?.length ?? 0;
+        expect(n, `${d} turno ${s} quedó con ${n} personas`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('nadie trabaja más de 6 días consecutivos (la banca tampoco rompe esta regla)', () => {
+    for (const p of result.employees) {
+      let consec = 0;
+      let maxConsec = 0;
+      for (const d of result.dates) {
+        const st = result.grid[p]![d];
+        if (WORK_SHIFTS.includes(st!)) {
+          consec += 1;
+          maxConsec = Math.max(maxConsec, consec);
+        } else {
+          consec = 0;
+        }
+      }
+      expect(maxConsec, `${p} trabajó ${maxConsec} días consecutivos (> 6)`).toBeLessThanOrEqual(6);
+    }
+  });
+
+  it('la capacidad de cada turno nunca se excede', () => {
+    for (const d of result.dates) {
+      for (const s of result.active_shifts) {
+        const n = result.turnos_por_dia[d]?.[s]?.length ?? 0;
+        expect(n, `${d} turno ${s} tiene ${n} personas (> capacidad ${result.capacity[s]})`).toBeLessThanOrEqual(
+          result.capacity[s]!,
+        );
+      }
+    }
+  });
+});

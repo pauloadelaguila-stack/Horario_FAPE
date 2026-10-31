@@ -316,7 +316,18 @@ class CyclePlanner {
       relaxConstraint: boolean,
     ): void => {
       if (shiftsLeft.length === 0) {
-        if (peopleLeft.length > 0) return;
+        // Bug corregido (confirmado 2026-10-31): antes exigía
+        // `peopleLeft.length === 0` para aceptar una combinación, lo que
+        // solo funcionaba cuando el equipo medía EXACTAMENTE lo que suma
+        // la capacidad de los turnos grandes (caso de todos los equipos
+        // de prueba usados hasta ahora, 5 o 6 personas). En cuanto el
+        // equipo supera esa suma, sobra gente (banca — ver nota de
+        // generateSchedule sobre "equipo > capacidad total") y esa
+        // condición rechazaba TODAS las combinaciones posibles, dejando
+        // Mañana/Tarde sin nadie los 35 días. `peopleLeft` sobrante
+        // simplemente queda sin asignar este ciclo (banca real, no un
+        // hueco de cobertura) — el resto del motor ya lo maneja bien
+        // (ver `SIN_ASIGNAR` en generateSchedule).
         const sc = score(current);
         if (sc > bestScore) {
           bestScore = sc;

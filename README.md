@@ -44,10 +44,13 @@ sin que la app host necesite backend ni build de JS propios.
 | `holidays` | `{fecha, nombre}[]` | No (default `[]`) | Feriados del año, usados por la regla de Fape. |
 | `cyberDays` | `{fecha, nombre?}[]` | No (default `[]`) | Días promocionales (CyberDay/Black Friday, etc.). Puramente visual: resalta la cabecera de ese día en amarillo, no afecta ninguna regla de negocio. |
 | `startDate` / atributo `start-date` | `string` ISO | No | Fecha de inicio del horario de 5 semanas (35 días). |
+| `allowTeamEditing` / atributo `allow-team-editing` | `boolean` | No (default `false`) | Flag de **desarrollo**: muestra un botón "👤 Equipo (dev)" para agregar/quitar colaboradores sin host. No persiste — se pierde si se reasigna `team` o al recargar. Pensado solo para probar el componente antes de tener la app host armada; ver `CLAUDE.md`. |
 
 El componente es **controlado**: no tiene panel de edición de equipo
-interno — si la app host necesita que el usuario edite el equipo, esa UI
-vive en la app host, que reasigna `el.team = [...]` cuando cambie algo.
+persistente — si la app host necesita que el usuario edite el equipo, esa
+UI vive en la app host, que reasigna `el.team = [...]` cuando cambie
+algo. `allowTeamEditing` no es una excepción a esto: es una herramienta
+de desarrollo no persistente, apagada por defecto (ver arriba).
 
 El resultado calculado (horario generado, alertas, dashboard) es **estado
 interno** del componente, no una propiedad de entrada — eso no rompe el

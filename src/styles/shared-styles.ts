@@ -1184,4 +1184,64 @@ export const sharedStyles = css`
     font-family: var(--sans);
     font-size: 13px;
   }
+  .field input[type='text'],
+  .field input[type='email'] {
+    width: 100%;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    font-family: var(--sans);
+    font-size: 13px;
+  }
+  /* Modal Equipo (dev, confirmado 2026-10-31): checkbox "Disponible" en
+     línea con el resto de campos, no apilado como un .field normal. */
+  .field-checkbox {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 26px; /* alinea con los inputs de los campos vecinos, que sí tienen label arriba */
+  }
+  .field-checkbox label {
+    margin: 0;
+  }
+  .team-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 6px 0 14px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .team-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .team-row-name {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .team-row-meta {
+    flex: 1;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .team-row-remove {
+    background: none;
+    border: none;
+    color: var(--danger);
+    cursor: pointer;
+    font-size: 14px;
+    padding: 2px 6px;
+    border-radius: var(--radius);
+  }
+  .team-row-remove:hover {
+    background: var(--danger-bg);
+  }
 `;

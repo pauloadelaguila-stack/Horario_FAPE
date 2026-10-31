@@ -366,8 +366,78 @@ muestra "Por turno"** — se quitó la barra de tabs a propósito; las otras
 4 vistas siguen como métodos privados del componente (`_renderDayView`,
 `_renderHorarioTab`, `_renderDashboardTab`, `_renderAlertasTab`) sin
 ninguna UI que las muestre, por si se reactivan más adelante. Lo único
-deliberadamente NO portado nunca fue el panel de edición del equipo: el
-componente es controlado, esa UI vive en la app host.
+deliberadamente NO portado nunca fue un panel de equipo PERSISTENTE: el
+componente es controlado, esa UI vive en la app host. Ver nota siguiente
+sobre el modal "Equipo (dev)", que es otra cosa.
+
+## Modal "Equipo (dev)": agregar/quitar colaboradores, detrás de un flag (confirmado 2026-10-31)
+
+Pedido explícito del usuario: necesita una forma de agregar y quitar
+colaboradores **mientras desarrolla**, sin tener todavía la app host PHP
+armada para probar el componente de punta a punta. Esto **no** es el
+panel de equipo persistente que el proyecto decidió no portar (sección de
+arriba) — es una herramienta de desarrollo, apagada por defecto:
+
+- Propiedad pública `allowTeamEditing` / atributo `allow-team-editing`,
+  default `false`. Cuando está en `true`, aparece el botón
+  "👤 Equipo (dev)" en `.gen-controls-actions`, que abre un modal
+  (`_renderTeamModal`) con la lista de `_team` (cada fila con botón "✕"
+  para quitar) y un formulario para agregar uno nuevo (nombre, tipo
+  Fape/Devos, correo opcional, disponible).
+- **No persiste.** Igual que el modal de Vacaciones, agrega/quita sobre
+  `_team` (copia local), nunca sobre la propiedad pública `team` — se
+  pierde si el host reasigna `team` o al recargar la página. El plan
+  confirmado por el usuario es apagar el flag (volver a `false`) en
+  cuanto la app host tenga su propio panel de equipo real; **no
+  reemplaza** esa pieza, que sigue pendiente del lado del host.
+- **Validaciones mínimas** en `_onAddMember`/`_onRemoveMember`: nombre no
+  vacío, no duplicado (el motor usa `nombre` como clave única en
+  `grid`/`turnos_por_dia`/`rest_days`, un duplicado pisaría en silencio
+  al existente) y no se puede dejar el equipo en 0 colaboradores (el
+  motor no tiene ninguna regla pensada para ese caso). `dia_descanso` del
+  nuevo colaborador se deja sin asignar a propósito — el motor lo reparte
+  solo, de forma balanceada, al generar.
+- **Riesgos ya identificados y aceptados por el usuario** (no hace falta
+  re-explicarlos si se vuelve a tocar esto): agregar/quitar gente puede
+  hacer aparecer o desaparecer el turno Intermedio (`activeShiftsAndCapacity`
+  depende de `nPeople <= 5`), y siempre dispara una regeneración completa
+  del horario (`willUpdate` ya escucha cambios de `_team`) — cualquier
+  Excel o captura ya exportados quedan desactualizados sin aviso
+  automático.
+- `dev/index.html` lo activa (`el.allowTeamEditing = true`) para poder
+  probarlo en el harness de desarrollo.
+
+## Bug corregido en el motor: equipos de más de 6 personas dejaban Mañana y Tarde en 0 todo el mes (confirmado 2026-10-31)
+
+Encontrado al verificar el modal "Equipo (dev)" de arriba (agregar un 7º
+colaborador lo disparaba al toque), pero **es un bug del motor, no del
+componente ni del modal** — reproducido generando directo con
+`generateSchedule`, sin pasar por la UI, con cualquier equipo de 7+
+personas disponibles.
+
+**Causa:** `searchBigShiftAssignment` (dentro de `CyclePlanner.assignCycle`
+en `engine.ts`), el backtracking que reparte Mañana/Tarde cada ciclo,
+exigía `peopleLeft.length === 0` para aceptar una combinación — es decir,
+que la lista de personas restantes (tras asignar los turnos escasos) se
+consumiera por completo. Eso nunca falló porque todos los equipos usados
+hasta ahora (5 o 6 personas disponibles) suman EXACTO la capacidad total
+de los turnos (1 Madrugada + 1 Intermedio + 2 Mañana + 2 Tarde = 6). En
+cuanto el equipo supera esa suma sobra gente — **banca**, un caso que el
+propio motor ya documentaba y manejaba río abajo (`SIN_ASIGNAR` en
+`generateSchedule`, ver "Personas que este ciclo no tienen turno") — pero
+esa condición rechazaba TODAS las combinaciones posibles para Mañana/Tarde
+cuando sobraba aunque sea 1 persona, dejando esos dos turnos sin NADIE los
+35 días. Eso viola la regla núcleo: "Ningún turno puede quedar en 0
+personas, nunca."
+
+**Fix:** se quitó la condición `if (peopleLeft.length > 0) return;` del
+caso base del backtracking — la gente que sobra tras repartir los turnos
+grandes simplemente queda sin asignar ese ciclo (banca real), nada nuevo
+que inventar, el resto del motor ya sabía manejarlo. `test/engine.test.ts`
+suma un describe aparte ("equipo de 7 — banca") que cubre este caso
+específico (Mañana/Tarde nunca en 0, capacidad nunca excedida, nadie
+trabaja más de 6 días seguidos) — **no quitar ese describe** si se vuelve
+a tocar `searchBigShiftAssignment`, es la única cobertura de este caso.
 
 **Orden de turnos: Madrugada primero** (confirmado 2026-10-23). Tanto
 `CANONICAL_ORDER` (models.ts) como el array `active_shifts` que arma
