@@ -75,11 +75,21 @@ export interface ScheduleResult {
   employees: string[];
   employee_types: Record<string, string>;
   employee_emails: Record<string, string>;
+  /** Descanso de la SEMANA 1 de cada persona (punto de partida de la rotación). */
   rest_days: Record<string, string>;
+  /** Descanso efectivo de cada semana por persona ('' si esa semana está en banca). */
+  rest_days_by_week: Record<string, string[]>;
+  /** Turno de cada semana por persona (SIN_ASIGNAR si esa semana está en banca). */
+  shift_by_week: Record<string, string[]>;
   /** grid[persona][fechaIso] = estado (turno o Descanso/Feriado/Vacaciones/Sin turno) */
   grid: Record<string, Record<string, string>>;
   /** turnos_por_dia[fechaIso][turno] = personas trabajando ese turno ese día */
   turnos_por_dia: Record<string, Record<string, string[]>>;
+  /** day_shifts[fechaIso] = turnos que EXISTEN ese día (confirmado
+   * 2026-11-14: con Intermedio activo, Viernes y Domingo no lo tienen).
+   * Un turno ausente aquí no es un hueco: no genera alerta y se muestra
+   * con el placeholder "********". Usar `shiftActiveOn` para consultarlo. */
+  day_shifts: Record<string, string[]>;
   alerts: ScheduleAlert[];
   resolved_moves: ResolvedMove[];
   holidays: Record<string, string>;
@@ -87,8 +97,28 @@ export interface ScheduleResult {
   recommendations: AlertRecommendations[];
 }
 
+/** ¿Existe el turno `shift` el día `iso`? Tolera resultados sin
+ * `day_shifts` (los trata como "todos los turnos activos existen"). */
+export function shiftActiveOn(data: Pick<ScheduleResult, 'active_shifts'> & { day_shifts?: Record<string, string[]> }, iso: string, shift: string): boolean {
+  const list = data.day_shifts?.[iso];
+  return list ? list.includes(shift) : (data.active_shifts as string[]).includes(shift);
+}
+
 /** Entrada pública del componente: lo que llega por la propiedad `team`. */
 export type TeamInput = Employee[];
+
+/** Estado de un colaborador en la semana ANTERIOR al horario que se va a
+ * generar (confirmado 2026-11-14): su último turno y su último día de
+ * descanso. Ambos opcionales — lo que falte lo decide el motor. */
+export interface PreviousAssignment {
+  /** Turno de la semana anterior (Madrugada/Mañana/Intermedio/Tarde). */
+  turno?: string;
+  /** Día de su último descanso: Viernes, Sábado o Domingo. */
+  descanso?: string;
+}
+
+/** previousState[nombre] = estado de la semana anterior de esa persona. */
+export type PreviousState = Record<string, PreviousAssignment>;
 
 /** Entrada pública del componente: lo que llega por la propiedad `holidays`. */
 export interface HolidayInput {

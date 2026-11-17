@@ -68,3 +68,16 @@ describe('_swapAssignments: no pisar descanso/vacaciones/feriado', () => {
     expect(el._result.grid.Beto).toEqual({ [D1]: 'Mañana', [D2]: SIN_ASIGNAR });
   });
 });
+
+describe('_swapAssignments: turno que no existe ese día', () => {
+  it('bloquea soltar sobre un turno inexistente y no modifica nada', () => {
+    const el = setup(SIN_ASIGNAR, SIN_ASIGNAR);
+    (el._result as ScheduleResult).day_shifts = { [D1]: ['Mañana', 'Tarde'], [D2]: ['Mañana'] };
+    const turnosAntes = structuredClone(el._result.turnos_por_dia);
+    const gridAntes = structuredClone(el._result.grid);
+    el._swapAssignments(ANA, BETO);
+    expect(el._dragWarning).toBe(`El ${D2} no hay turno Tarde.`);
+    expect(el._result.turnos_por_dia).toEqual(turnosAntes);
+    expect(el._result.grid).toEqual(gridAntes);
+  });
+});

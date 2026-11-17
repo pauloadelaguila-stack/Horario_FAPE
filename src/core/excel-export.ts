@@ -27,6 +27,7 @@ import {
   weekdayName,
 } from './models.js';
 import type { ScheduleResult, WeekBlock } from './types.js';
+import { shiftActiveOn } from './types.js';
 
 function has(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -199,8 +200,9 @@ function sheetHoy(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
     const people = data.turnos_por_dia[d]?.[s] ?? [];
     if (people.length === 0) {
       const gcell = ws.getCell(r, 1);
-      gcell.value = 'SIN COBERTURA';
-      gcell.font = GAP_FONT;
+      const inactive = !shiftActiveOn(data, d, s);
+      gcell.value = inactive ? '********' : 'SIN COBERTURA';
+      gcell.font = inactive ? DIM_FONT : GAP_FONT;
       ws.mergeCells(r, 1, r, 3);
       for (let c = 1; c <= 3; c++) {
         const cell = ws.getCell(r, c);
@@ -267,7 +269,7 @@ function sheetHorario(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
   const restDays = data.rest_days;
 
   let row = 1;
-  for (const week of weeks) {
+  for (const [weekIdx, week] of weeks.entries()) {
     const weekDates = week.dates;
     const nCols = 2 + weekDates.length;
 
@@ -276,7 +278,7 @@ function sheetHorario(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
     // confirmado 2026-10-25).
     const headerRow = row;
     ws.getCell(headerRow, 1).value = week.label;
-    ws.getCell(headerRow, 2).value = 'Día de descanso fijo';
+    ws.getCell(headerRow, 2).value = 'Día de descanso';
     weekDates.forEach((d, j) => {
       ws.getCell(headerRow, 3 + j).value = `${d}\n${wd(d)}`;
     });
@@ -296,7 +298,7 @@ function sheetHorario(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
       nameCell.font = ROW_HEADER_FONT;
       nameCell.border = BORDER;
       const rc = ws.getCell(row, 2);
-      rc.value = restDays[p] ?? '';
+      rc.value = data.rest_days_by_week?.[p]?.[weekIdx] ?? restDays[p] ?? '';
       rc.border = BORDER;
       rc.alignment = CENTER;
       weekDates.forEach((d, j) => {
@@ -370,6 +372,16 @@ function sheetPorTurno(ws: ExcelJS.Worksheet, data: ScheduleResult): void {
       col = 2;
       for (const d of weekDates) {
         const people = data.turnos_por_dia[d]?.[s] ?? [];
+        if (!shiftActiveOn(data, d, s)) {
+          if (maxCap > 1) ws.mergeCells(row, col, row, col + maxCap - 1);
+          const cell = ws.getCell(row, col);
+          cell.value = '********';
+          cell.font = DIM_FONT;
+          cell.alignment = CENTER;
+          for (let cc = col; cc < col + maxCap; cc++) ws.getCell(row, cc).border = BORDER;
+          col += maxCap;
+          continue;
+        }
         const isGap = people.length === 0;
         if (cap === maxCap) {
           for (let k = 0; k < cap; k++) {

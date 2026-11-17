@@ -35,6 +35,28 @@ export const SHIFT_HOURS: Record<Turno, string> = {
   [MADRUGADA]: '12:00 am - 8:00 am',
 };
 
+// Rango horario de cada turno, en minutos desde medianoche [inicio, fin).
+// Debe mantenerse coherente con SHIFT_HOURS de arriba (confirmado 2026-11-17
+// con el usuario: Madrugada 00:00-08:00, Mañana 08:00-17:00, Intermedio
+// 11:00-20:00, Tarde 16:00-00:00). Los rangos se solapan a propósito
+// (relevo entre turnos); eso es correcto, no un bug.
+export const SHIFT_HOUR_RANGE: Record<Turno, [number, number]> = {
+  [MADRUGADA]: [0, 8 * 60],
+  [MANANA]: [8 * 60, 17 * 60],
+  [INTERMEDIO]: [11 * 60, 20 * 60],
+  [TARDE]: [16 * 60, 24 * 60],
+};
+
+/** True si `when` cae dentro del rango horario de `turno` (inicio inclusivo,
+ * fin exclusivo). Pura función de reloj, no tiene relación con qué turno
+ * tiene asignado alguien ese día — eso lo decide el motor aparte. */
+export function isTurnoActiveAt(turno: Turno, when: Date): boolean {
+  const range = SHIFT_HOUR_RANGE[turno];
+  if (!range) return false;
+  const minutes = when.getHours() * 60 + when.getMinutes();
+  return minutes >= range[0] && minutes < range[1];
+}
+
 // Estados especiales que puede tener una persona en un día concreto
 // (no son turnos, son el motivo por el que no está cubriendo un turno ese día).
 export const DESCANSO = 'Descanso';
@@ -84,11 +106,18 @@ export interface Employee {
   estado?: string;
   vacaciones?: RangoVacaciones[];
   /**
-   * Día de descanso FIJO de la persona para todo el mes (uno de
-   * "Viernes"/"Sábado"/"Domingo"). Si se deja vacío/null, se asigna
-   * automáticamente de forma balanceada (ver engine.ts). Mantenerlo fijo
-   * -en vez de recalcularlo ciclo a ciclo- es lo que garantiza
-   * matemáticamente que nadie trabaje más de 6 días seguidos.
+   * Nuevo ingreso (curva de aprendizaje, confirmado 2026-11-16): rango ISO
+   * [inicio, fin] inclusive. Toda semana del horario que toque ese rango
+   * (de Lunes a Sábado) la persona tiene SOLO Intermedio de Lunes a Sábado
+   * y descansa Domingo. Al terminar vuelve al régimen normal. Solo aplica
+   * con Intermedio activo (equipo disponible >= 6); ver engine.ts.
+   */
+  nuevo_ingreso?: RangoVacaciones | null;
+  /**
+   * Día de descanso de la SEMANA 1 (uno de "Viernes"/"Sábado"/"Domingo"):
+   * punto de partida de la rotación Viernes -> Sábado -> Domingo, que
+   * avanza una posición por semana. Si se deja vacío/null, se asigna
+   * automáticamente de forma balanceada (ver engine.ts).
    */
   dia_descanso?: string | null;
 }

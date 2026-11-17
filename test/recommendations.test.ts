@@ -7,21 +7,16 @@ import type { Employee } from '../src/core/models.js';
 import type { ScheduleResult } from '../src/core/types.js';
 
 /**
- * Verifica paridad 1:1 con `core/recommendations.py` (Python original):
- * este mismo equipo/feriados/fecha de inicio se corrió contra el motor
- * Python (auto_resolve_saturday_gaps + build_recommendations) y se
- * capturó la salida exacta para fijarla aquí como regresión. Ver
- * test/engine.test.ts para la misma alerta límite documentada
- * (2026-11-01, Madrugada).
+ * Escenario armado a mano (ya no hay paridad con el motor Python): el
+ * miércoles 2026-10-28 es feriado, Junior (Fape, Madrugada esa semana)
+ * queda fuera por FERIADO y Marco y Alfredo salen de VACACIONES ese día.
+ * Mañana y Tarde quedan con 1 persona cada uno, así que nadie puede
+ * prestar y Madrugada queda sin cobertura. Los valores esperados se
+ * fijaron con la salida real del motor.
  */
 
 const TODAY = new Date(2026, 9, 21); // 2026-10-21
-
-function loadHolidays(): Record<string, string> {
-  const path = resolve(process.cwd(), 'data/feriados_2026.json');
-  const data = JSON.parse(readFileSync(path, 'utf-8')) as { feriados: { fecha: string; nombre: string }[] };
-  return Object.fromEntries(data.feriados.map((f) => [f.fecha, f.nombre]));
-}
+const FECHA = '2026-10-28';
 
 function defaultEmployees(): Employee[] {
   return [
@@ -34,25 +29,28 @@ function defaultEmployees(): Employee[] {
 }
 
 function runSchedule(): ScheduleResult {
-  const holidays = loadHolidays();
+  const team = defaultEmployees();
+  const vacacion = [{ inicio: FECHA, fin: FECHA }];
+  team.find((e) => e.nombre === 'Marco')!.vacaciones = vacacion;
+  team.find((e) => e.nombre === 'Alfredo')!.vacaciones = vacacion;
   let result: ScheduleResult | undefined;
-  for (const event of generateSchedule(nextMondayOnOrAfter(TODAY), defaultEmployees(), holidays)) {
+  for (const event of generateSchedule(nextMondayOnOrAfter(TODAY), team, { [FECHA]: 'Feriado de prueba' })) {
     if (event.type === 'result') result = event.data;
   }
   if (!result) throw new Error('generateSchedule no produjo un resultado');
   return result;
 }
 
-describe('recommendations (motor real, equipo por defecto)', () => {
-  it('autoResolveSaturdayGaps no toca la alerta de domingo (solo resuelve alertas de sábado)', () => {
+describe('recommendations (motor real, equipo por defecto + feriado y vacaciones)', () => {
+  it('autoResolveSaturdayGaps no toca una alerta que no es de sábado', () => {
     const raw = runSchedule();
     const { data, logs } = autoResolveSaturdayGaps(raw);
     expect(logs).toEqual([]);
     expect(data.alerts).toHaveLength(1);
     expect(data.alerts[0]).toEqual({
-      fecha: '2026-11-01',
+      fecha: FECHA,
       turno: 'Madrugada',
-      motivo: 'Turno sin cobertura (fin de semana (cobertura reducida) + feriado (Día de Todos los Santos))',
+      motivo: 'Turno sin cobertura (feriado (Feriado de prueba))',
     });
   });
 
@@ -63,10 +61,10 @@ describe('recommendations (motor real, equipo por defecto)', () => {
 
     expect(recommendations).toHaveLength(1);
     const rec = recommendations[0]!;
-    expect(rec.fecha).toBe('2026-11-01');
+    expect(rec.fecha).toBe(FECHA);
     expect(rec.turno).toBe('Madrugada');
     expect(rec.conflicto).toBe(
-      'Ese día nadie puede cubrir Madrugada: están fuera ese día: Junior (Feriado (Fape)), Marco (Descanso), Daniel (Descanso) y sin margen porque Angela ya cubren Mañana; Alfredo ya cubren Tarde.',
+      'Ese día nadie puede cubrir Madrugada: están fuera ese día: Junior (Feriado (Fape)), Marco (Vacaciones), Alfredo (Vacaciones) y sin margen porque Angela ya cubren Mañana; Daniel ya cubren Tarde.',
     );
     expect(rec.recomendaciones).toHaveLength(2);
 
@@ -74,13 +72,13 @@ describe('recommendations (motor real, equipo por defecto)', () => {
     expect(reorder).toEqual({
       id: 'reordenar',
       titulo: 'Levantar la excepción del feriado ese día',
-      descripcion: 'Junior cubre Madrugada el 2026-11-01, en vez de quedar en el feriado solo esa fecha puntual.',
+      descripcion: `Junior cubre Madrugada el ${FECHA}, en vez de quedar en el feriado solo esa fecha puntual.`,
       costo: 'Se excepciona la regla de "Feriado (Fape)" para Junior, solo ese día.',
       impacto_futuro:
         'Ninguno: no se le quita ni se le agrega ningún otro día de trabajo o descanso a nadie más; se revisó que no supere 6 días seguidos.',
       accion: {
         type: 'reorder',
-        fecha: '2026-11-01',
+        fecha: FECHA,
         turno: 'Madrugada',
         persona: 'Junior',
         motivo_anterior: 'Feriado (Fape)',
@@ -90,10 +88,10 @@ describe('recommendations (motor real, equipo por defecto)', () => {
       id: 'externo',
       titulo: 'Cubrir con respaldo externo',
       descripcion:
-        'Cubrir Madrugada el 2026-11-01 con alguien fuera de la rotación habitual (guardia, soporte de turno), sin modificar el horario del equipo.',
+        `Cubrir Madrugada el ${FECHA} con alguien fuera de la rotación habitual (guardia, soporte de turno), sin modificar el horario del equipo.`,
       costo: 'No resuelve el hueco con el equipo interno.',
       impacto_futuro: 'Ninguno: no se modifica ninguna asignación existente.',
-      accion: { type: 'external', fecha: '2026-11-01', turno: 'Madrugada' },
+      accion: { type: 'external', fecha: FECHA, turno: 'Madrugada' },
     });
   });
 
@@ -105,12 +103,12 @@ describe('recommendations (motor real, equipo por defecto)', () => {
     const updated = applyRecommendation(data, reorder.accion);
 
     expect(updated.alerts).toHaveLength(0);
-    expect(updated.grid['Junior']!['2026-11-01']).toBe('Madrugada');
-    expect(updated.turnos_por_dia['2026-11-01']!['Madrugada']).toContain('Junior');
+    expect(updated.grid['Junior']![FECHA]).toBe('Madrugada');
+    expect(updated.turnos_por_dia[FECHA]!['Madrugada']).toContain('Junior');
     const lastMove = updated.resolved_moves[updated.resolved_moves.length - 1]!;
     expect(lastMove).toEqual({
-      fecha: '2026-11-01',
-      dia: 'Domingo',
+      fecha: FECHA,
+      dia: 'Miércoles',
       persona: 'Junior',
       turno_cubierto: 'Madrugada',
       turno_origen: 'Feriado (Fape)',
@@ -126,11 +124,11 @@ describe('recommendations (motor real, equipo por defecto)', () => {
     const updated = applyRecommendation(data, externo.accion);
 
     expect(updated.alerts).toHaveLength(0);
-    expect(updated.grid['Junior']!['2026-11-01']).toBe('Feriado (Fape)'); // sin cambios
+    expect(updated.grid['Junior']![FECHA]).toBe('Feriado (Fape)'); // sin cambios
     const lastMove = updated.resolved_moves[updated.resolved_moves.length - 1]!;
     expect(lastMove).toEqual({
-      fecha: '2026-11-01',
-      dia: 'Domingo',
+      fecha: FECHA,
+      dia: 'Miércoles',
       persona: null,
       turno_cubierto: 'Madrugada',
       turno_origen: 'respaldo externo',

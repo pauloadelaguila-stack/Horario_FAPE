@@ -29,8 +29,8 @@ import type {
 const SABADO_WEEKDAY = 5; // weekdayIndexMondayFirst: Lunes=0 ... Sábado=5
 
 // Motivos de ausencia que se pueden "excepcionar" por un día puntual sin
-// riesgo estructural. DESCANSO nunca entra aquí: ahí vive la garantía de
-// que nadie trabaje más de 6 días seguidos (ver core/engine.ts).
+// riesgo estructural. DESCANSO nunca entra aquí: es el único día libre de
+// la semana de esa persona (ver core/engine.ts).
 const BREAKABLE_REASONS: string[] = [FERIADO, VACACIONES];
 
 function has(obj: object, key: string): boolean {

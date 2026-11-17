@@ -33,10 +33,15 @@ function defaultEmployees(): Employee[] {
   ];
 }
 
+// Feriado + vacaciones de Marco y Alfredo el mismo día: deja Madrugada sin cobertura (alerta).
+const GAP_DATE = '2026-10-28';
+
 function buildResult(): ScheduleResult {
-  const holidays = loadHolidays();
+  const holidays = { ...loadHolidays(), [GAP_DATE]: 'Feriado de prueba' };
+  const team = defaultEmployees();
+  for (const e of team) if (e.nombre === 'Marco' || e.nombre === 'Alfredo') e.vacaciones = [{ inicio: GAP_DATE, fin: GAP_DATE }];
   let raw: ScheduleResult | undefined;
-  for (const event of generateSchedule(nextMondayOnOrAfter(TODAY), defaultEmployees(), holidays)) {
+  for (const event of generateSchedule(nextMondayOnOrAfter(TODAY), team, holidays)) {
     if (event.type === 'result') raw = event.data;
   }
   if (!raw) throw new Error('generateSchedule no produjo un resultado');
@@ -84,10 +89,21 @@ describe('buildWorkbook (ExcelJS, motor real)', () => {
     expect(ws.rowCount).toBe(data.weeks.length * (2 + data.employees.length) - 1);
   });
 
-  it('Alertas: refleja la alerta límite conocida (2026-11-01, Madrugada)', () => {
+  it('Horario: la columna 2 muestra el descanso de cada semana', () => {
+    const ws = wb.getWorksheet('Horario')!;
+    expect(ws.getCell(1, 2).value).toBe('Día de descanso');
+    const rows = 2 + data.employees.length;
+    data.weeks.forEach((_, w) => {
+      data.employees.forEach((p, i) => {
+        expect(ws.getCell(w * rows + 2 + i, 2).value).toBe(data.rest_days_by_week[p]![w] || data.rest_days[p]);
+      });
+    });
+  });
+
+  it('Alertas: refleja la alerta de Madrugada sin cobertura del escenario', () => {
     const ws = wb.getWorksheet('Alertas')!;
     const row2 = ws.getRow(2).values as unknown[];
-    expect(row2).toContain('2026-11-01');
+    expect(row2).toContain(GAP_DATE);
     expect(row2).toContain('Madrugada');
   });
 
@@ -102,5 +118,52 @@ describe('buildWorkbook (ExcelJS, motor real)', () => {
     const first = ws.getRow(2).getCell(1).value;
     const second = ws.getRow(3).getCell(1).value;
     expect(String(first) <= String(second)).toBe(true);
+  });
+});
+
+describe('buildWorkbook: turno que no existe ese día', () => {
+  function sixPersonResult(): ScheduleResult {
+    const team: Employee[] = [
+      ...defaultEmployees(),
+      { nombre: 'Lucia', tipo: 'Devos', disponible: true, correo: 'x' },
+    ];
+    let raw: ScheduleResult | undefined;
+    for (const event of generateSchedule(nextMondayOnOrAfter(TODAY), team, {})) {
+      if (event.type === 'result') raw = event.data;
+    }
+    if (!raw) throw new Error('sin resultado');
+    return raw;
+  }
+
+  function countText(data: ScheduleResult, text: string): number {
+    const ws = buildWorkbook(data).getWorksheet('Por Turno')!;
+    let n = 0;
+    ws.eachRow((row) => row.eachCell((cell) => { if (cell.value === text) n++; }));
+    return n;
+  }
+
+  it('muestra ******** y no SIN COBERTURA para un Intermedio inexistente', () => {
+    const base = sixPersonResult();
+    expect(base.active_shifts).toContain('Intermedio');
+    const friday = base.dates.find((d) => new Date(`${d}T00:00:00`).getDay() === 5)!;
+    const vaciar = (d: ScheduleResult): void => {
+      d.turnos_por_dia[friday] = { ...d.turnos_por_dia[friday], Intermedio: [] };
+    };
+
+    const sinOverride = structuredClone(base);
+    vaciar(sinOverride);
+    delete (sinOverride as Partial<ScheduleResult>).day_shifts;
+
+    const conOverride = structuredClone(base);
+    vaciar(conOverride);
+    conOverride.day_shifts = {
+      ...(base.day_shifts ?? {}),
+      [friday]: conOverride.active_shifts.filter((s) => s !== 'Intermedio'),
+    };
+
+    const gapsSin = countText(sinOverride, 'SIN COBERTURA');
+    const gapsCon = countText(conOverride, 'SIN COBERTURA');
+    expect(gapsSin).toBeGreaterThan(gapsCon);
+    expect(countText(conOverride, '********')).toBeGreaterThan(countText(sinOverride, '********') - 1);
   });
 });

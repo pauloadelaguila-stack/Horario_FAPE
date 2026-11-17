@@ -9,12 +9,16 @@
  * cada regla: varias se intentaron simplificar y se revirtieron por
  * romper otras (no reinventar sin releer esas notas).
  *
- * Única diferencia deliberada de diseño frente al original: el motor NO
- * muta los objetos `Employee` recibidos (el componente es controlado —
- * toda la config entra por props, nunca se escribe de vuelta). Donde
- * Python asigna `emp.dia_descanso = ...` para el reparto automático de
- * descanso fijo, aquí se mantiene un mapa local `restDayByName` aparte y
- * se usa ese mapa en todo el resto de la función.
+ * Reglas de descanso (reemplazan a las del motor Python): descanso rotativo
+ * Viernes -> Sábado -> Domingo (una posición por semana), nadie descansa de
+ * Lunes a Jueves, y quien tiene Madrugada descansa siempre Domingo esa
+ * semana. Con la rotación hacia adelante se pueden dar hasta 7 días
+ * seguidos de trabajo (Vie -> Sáb y Sáb -> Dom), consecuencia aceptada.
+ * Los turnos se planifican primero para todas las semanas y luego se
+ * deriva el descanso de cada semana.
+ *
+ * El motor NO muta los objetos `Employee` recibidos (el componente es
+ * controlado): el descanso por semana vive en mapas locales.
  *
  * Otra diferencia frente al original (regla actualizada 2026-10-23): el
  * horario cubre siempre **5 semanas completas** (`WEEK_COUNT * CYCLE_LENGTH`
@@ -39,7 +43,15 @@ import {
   isFape,
   enVacaciones,
 } from './models.js';
-import type { ScheduleResult, WeekBlock, ScheduleStats, EmployeeStats, ShiftStats, ResolvedMove } from './types.js';
+import type {
+  ScheduleResult,
+  WeekBlock,
+  ScheduleStats,
+  EmployeeStats,
+  ShiftStats,
+  ResolvedMove,
+  PreviousState,
+} from './types.js';
 
 export type ScheduleEvent =
   | { type: 'log'; message: string }
@@ -52,11 +64,8 @@ const CYCLE_LENGTH = 7;
 // archivo).
 const WEEK_COUNT = 5;
 const SCHEDULE_LENGTH = WEEK_COUNT * CYCLE_LENGTH; // 35 días
-// "Domingo" pesa doble en el reparto automático de descanso fijo: solo
-// quienes descansan domingo son elegibles para Madrugada (regla especial),
-// así que se necesita más de 1 persona con ese día para que Madrugada
-// pueda rotar entre varias personas.
-const WEEKEND_ORDER = ['Viernes', 'Sábado', 'Domingo', 'Domingo'];
+// Rotación del día de descanso: avanza una posición por semana.
+export const REST_ROTATION = ['Viernes', 'Sábado', 'Domingo'];
 const MONTH_ABBR_ES = ['', 'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
 function has(obj: object, key: string): boolean {
@@ -153,7 +162,7 @@ function buildStats(
 // ---------------------------------------------------------------------------
 // Capacidades de turno según tamaño de equipo disponible
 // ---------------------------------------------------------------------------
-function activeShiftsAndCapacity(nPeople: number): [Turno[], Record<string, number>] {
+export function activeShiftsAndCapacity(nPeople: number): [Turno[], Record<string, number>] {
   if (nPeople <= 5) {
     // Se omite Intermedio por falta de personal (regla confirmada).
     return [[MADRUGADA, MANANA, TARDE], { [MANANA]: 2, [TARDE]: 2, [MADRUGADA]: 1 }];
@@ -184,104 +193,85 @@ function combinations<T>(arr: T[], k: number): T[][] {
 
 // ---------------------------------------------------------------------------
 // Asignación de turno por ciclo (quién tiene Mañana/Tarde/Madrugada/Intermedio
-// esta semana)
+// esta semana). Un solo backtracking sobre todos los turnos.
 // ---------------------------------------------------------------------------
 class CyclePlanner {
-  private scarcePools: Record<string, string[]>;
   private history: Record<string, Record<string, number>> = {};
   private prevShift: Record<string, string | null> = {};
-  private rrPointers: Record<string, number> = {};
+  private lastMadrugadaCycle: Record<string, number | null> = {};
+  private benchCount: Record<string, number> = {};
+  // Orden de rotación (solo turnos activos); circular, se usan posiciones relativas.
+  private rotation: Turno[];
+
+  // Descanso CONOCIDO de la semana anterior (null = sin dato, no se rastrea).
+  private lastRest: Record<string, string | null> = {};
+  private shiftRest = false;
+  // Turno de hace dos semanas (solo para el desempate "de rueda" del régimen por turno).
+  private prevPrevShift: Record<string, string | null> = {};
 
   constructor(
     private people: string[],
     private activeShifts: Turno[],
     private capacity: Record<string, number>,
-    private restDay: Record<string, string>,
-    scarcePoolsInit: Record<string, string[]> = {},
+    initial?: {
+      prevShift?: Record<string, string | undefined>;
+      lastRest?: Record<string, string | null>;
+      /** Régimen "descanso por turno" (Intermedio activo): lastRest solo distingue 'Viernes' / null. */
+      shiftRest?: boolean;
+    },
   ) {
-    this.scarcePools = { ...scarcePoolsInit };
+    this.shiftRest = initial?.shiftRest ?? false;
+    this.rotation = CANONICAL_ORDER.filter((s) => activeShifts.includes(s));
     for (const p of people) {
       this.history[p] = Object.fromEntries(activeShifts.map((s) => [s, 0]));
       this.prevShift[p] = null;
+      this.prevPrevShift[p] = null;
+      this.lastMadrugadaCycle[p] = null;
+      this.benchCount[p] = 0;
+      this.lastRest[p] = initial?.lastRest?.[p] ?? null;
+      const ps = initial?.prevShift?.[p];
+      if (ps !== undefined) {
+        this.prevShift[p] = ps;
+        this.history[p]![ps] = 1;
+        if (ps === MADRUGADA) this.lastMadrugadaCycle[p] = -1;
+      }
     }
-    const scarce = activeShifts.filter((s) => capacity[s] === 1);
-    for (const s of scarce) {
-      if (!has(this.scarcePools, s)) this.scarcePools[s] = [...people];
-    }
-    scarce.forEach((s, i) => {
-      // separa los punteros para minimizar choques entre turnos escasos
-      const nPool = Math.max(1, this.scarcePools[s]!.length);
-      const step = Math.floor(nPool / Math.max(1, scarce.length));
-      this.rrPointers[s] = (i * step) % nPool;
-    });
   }
 
-  private canonicalNext(shift: string | null): string | null {
-    if (shift === null) return null;
-    const idx = CANONICAL_ORDER.indexOf(shift as Turno);
-    for (let step = 1; step <= CANONICAL_ORDER.length; step++) {
-      const candidate = CANONICAL_ORDER[(idx + step) % CANONICAL_ORDER.length]!;
-      if (this.activeShifts.includes(candidate)) return candidate;
-    }
-    return null;
+  /** Distancia circular hacia adelante de `prev` a `next` en el orden de rotación. */
+  private forwardDistance(prev: string, next: string): number {
+    const n = this.rotation.length;
+    const i = this.rotation.indexOf(prev as Turno);
+    const j = this.rotation.indexOf(next as Turno);
+    return (((j - i) % n) + n) % n;
   }
 
   /** Devuelve {persona: turno} para el ciclo `cycleIndex` (0-based). */
-  assignCycle(_cycleIndex: number): Record<string, string> {
-    const assignment: Record<string, string> = {};
-    const used = new Set<string>();
+  assignCycle(cycleIndex: number, pinned: string | null = null, pinnedNext: string | null = null): Record<string, string> {
+    const best = this.searchAssignment(cycleIndex, pinned, pinnedNext === pinned ? null : pinnedNext);
 
-    // 1) Turnos escasos (capacidad 1): round-robin con punteros propios,
-    //    cada uno dentro de su propio pool de personas elegibles.
-    const scarceShifts = this.activeShifts.filter((s) => this.capacity[s] === 1);
-    for (const s of scarceShifts) {
-      const pool = this.scarcePools[s] && this.scarcePools[s]!.length > 0 ? this.scarcePools[s]! : this.people;
-      const nPool = pool.length;
-      if (nPool === 0) continue; // no hay nadie elegible (no debería pasar)
-      let ptr = this.rrPointers[s]! % nPool;
-      let tries = 0;
-      let chosen: string | null = null;
-      while (tries < nPool) {
-        const candidate = pool[ptr % nPool]!;
-        if (!used.has(candidate)) {
-          chosen = candidate;
-          break;
-        }
-        ptr += 1;
-        tries += 1;
-      }
-      if (chosen === null) {
-        // Todo el pool ya está ocupado en otro turno escaso: cae a
-        // cualquier persona libre, aunque no sea del pool (caso extremo).
-        chosen = this.people.find((p) => !used.has(p)) ?? null;
-      }
-      if (chosen === null) continue;
-      assignment[chosen] = s;
-      used.add(chosen);
-      this.rrPointers[s] = (ptr + 1) % nPool;
-    }
-
-    // 2) Turnos grandes (capacidad > 1): backtracking que respeta
-    //    "no repetir turno anterior" y prioriza orden canónico + fairness.
-    const bigShifts: [string, number][] = this.activeShifts
-      .filter((s) => this.capacity[s]! > 1)
-      .map((s) => [s, this.capacity[s]!]);
-    const remaining = this.people.filter((p) => !used.has(p));
-
-    const best = this.searchBigShiftAssignment(remaining, bigShifts);
-    Object.assign(assignment, best);
-
-    // 3) Actualiza historial / turno-anterior para el próximo ciclo.
+    // Actualiza historial / turno-anterior / banca para el próximo ciclo.
     for (const p of this.people) {
-      const s = has(assignment, p) ? assignment[p]! : SIN_ASIGNAR;
-      if (has(this.history[p]!, s)) this.history[p]![s] = (this.history[p]![s] ?? 0) + 1;
-      this.prevShift[p] = s !== SIN_ASIGNAR ? s : this.prevShift[p]!;
+      const s = has(best, p) ? best[p]! : SIN_ASIGNAR;
+      const lr = this.lastRest[p];
+      if (this.shiftRest) {
+        this.lastRest[p] = s === INTERMEDIO && p !== pinned ? 'Viernes' : null;
+      } else if (lr !== null && lr !== undefined) {
+        this.lastRest[p] = s === MADRUGADA ? 'Domingo' : REST_ROTATION[(REST_ROTATION.indexOf(lr) + 1) % REST_ROTATION.length]!;
+      }
+      if (s === SIN_ASIGNAR) {
+        this.benchCount[p] = (this.benchCount[p] ?? 0) + 1;
+        continue; // prevShift sigue siendo el último turno real
+      }
+      this.history[p]![s] = (this.history[p]![s] ?? 0) + 1;
+      this.prevPrevShift[p] = this.prevShift[p] ?? null;
+      this.prevShift[p] = s;
+      if (s === MADRUGADA) this.lastMadrugadaCycle[p] = cycleIndex;
     }
-
-    return assignment;
+    return best;
   }
 
-  private searchBigShiftAssignment(remaining: string[], bigShifts: [string, number][]): Record<string, string> {
+  private searchAssignment(cycleIndex: number, pinned: string | null, pinnedNext: string | null): Record<string, string> {
     let bestAssignment: Record<string, string> | null = null;
     let bestScore = -Infinity;
 
@@ -289,45 +279,56 @@ class CyclePlanner {
       let total = 0;
       for (const [person, shift] of Object.entries(assign)) {
         const prev = this.prevShift[person] ?? null;
-        if (this.canonicalNext(prev) === shift) total += 10;
-        // fairness: castiga repetir el turno que ya tuvo más veces
-        total -= this.history[person]?.[shift] ?? 0;
-      }
-      // preferencia suave: evita juntar en la misma pareja a 2 personas
-      // que comparten el mismo día de descanso fijo (eso dejaría ese día
-      // el turno en 0 en vez de 1 persona).
-      const byShift: Record<string, string[]> = {};
-      for (const [person, shift] of Object.entries(assign)) {
-        (byShift[shift] ??= []).push(person);
-      }
-      for (const [shift, members] of Object.entries(byShift)) {
-        if ((this.capacity[shift] ?? 1) > 1 && members.length > 1) {
-          const restDaysInPair = members.map((p) => this.restDay[p]);
-          if (new Set(restDaysInPair).size < restDaysInPair.length) total -= 5;
+        if (prev !== null) {
+          const d = this.forwardDistance(prev, shift);
+          if (d === 1) total += 10;
+          else if (d === 2) total += 4;
         }
+        // Madrugada descansa siempre Domingo, así que debe tocarle a quien
+        // la rotación ya llevaba a Domingo (descansó Sábado la semana
+        // anterior). Viniendo de Viernes serían 8 días seguidos; viniendo
+        // de Domingo se suma un tercer descanso ese domingo y falta gente
+        // para cubrir (alerta). Solo aplica a quien trae descanso conocido.
+        if (shift === MADRUGADA) {
+          const lr = this.lastRest[person];
+          if (lr === 'Viernes') total -= 1000;
+          else if (lr === 'Domingo') total -= 100;
+        }
+        // Régimen por turno: desempate "de rueda" (Mañana -> Intermedio ->
+        // Tarde -> Madrugada -> Mañana -> Tarde -> Mañana...). De los 2 de
+        // Tarde, a Madrugada pasa quien venía de Intermedio; de los 2 de
+        // Mañana, a Intermedio pasa quien venía de Tarde. Así el descanso
+        // de domingo no se concentra en la misma persona.
+        if (this.shiftRest) {
+          const pp = this.prevPrevShift[person];
+          if (shift === MADRUGADA && prev === TARDE && pp === INTERMEDIO) total += 2;
+          if (shift === INTERMEDIO && prev === MANANA && pp === TARDE) total += 2;
+        }
+        // equidad: castiga repetir el turno que ya tuvo más veces (x3 en
+        // turnos de capacidad 1, para repartirlos entre personas distintas)
+        const weight = this.capacity[shift] === 1 ? 3 : 1;
+        total -= weight * (this.history[person]?.[shift] ?? 0);
+        // alineación de Madrugada: preferir que se repita cada 3 ciclos
+        if (shift === MADRUGADA) {
+          const last = this.lastMadrugadaCycle[person];
+          if (last !== null && last !== undefined && (cycleIndex - last) % 3 !== 0) total -= 2;
+        }
+      }
+      // la banca debe rotar: castiga a quien ya estuvo más veces sin turno
+      for (const p of this.people) {
+        if (!has(assign, p)) total -= 15 * (this.benchCount[p] ?? 0);
       }
       return total;
     };
 
     const backtrack = (
       peopleLeft: string[],
-      shiftsLeft: [string, number][],
+      shiftsLeft: Turno[],
       current: Record<string, string>,
       relaxConstraint: boolean,
     ): void => {
       if (shiftsLeft.length === 0) {
-        // Bug corregido (confirmado 2026-10-31): antes exigía
-        // `peopleLeft.length === 0` para aceptar una combinación, lo que
-        // solo funcionaba cuando el equipo medía EXACTAMENTE lo que suma
-        // la capacidad de los turnos grandes (caso de todos los equipos
-        // de prueba usados hasta ahora, 5 o 6 personas). En cuanto el
-        // equipo supera esa suma, sobra gente (banca — ver nota de
-        // generateSchedule sobre "equipo > capacidad total") y esa
-        // condición rechazaba TODAS las combinaciones posibles, dejando
-        // Mañana/Tarde sin nadie los 35 días. `peopleLeft` sobrante
-        // simplemente queda sin asignar este ciclo (banca real, no un
-        // hueco de cobertura) — el resto del motor ya lo maneja bien
-        // (ver `SIN_ASIGNAR` en generateSchedule).
+        // La gente que sobra queda en banca (no se rechaza la combinación).
         const sc = score(current);
         if (sc > bestScore) {
           bestScore = sc;
@@ -335,10 +336,12 @@ class CyclePlanner {
         }
         return;
       }
-      const [shift, cap] = shiftsLeft[0]!;
+      const shift = shiftsLeft[0]!;
+      const cap = this.capacity[shift]!;
       const rest = shiftsLeft.slice(1);
       for (const combo of combinations(peopleLeft, cap)) {
         if (!relaxConstraint && combo.some((p) => this.prevShift[p] === shift)) continue;
+        if (!relaxConstraint && shift === INTERMEDIO && pinnedNext !== null && combo.includes(pinnedNext)) continue;
         const next = { ...current };
         for (const p of combo) next[p] = shift;
         const newLeft = peopleLeft.filter((p) => !combo.includes(p));
@@ -346,32 +349,16 @@ class CyclePlanner {
       }
     };
 
-    backtrack(remaining, bigShifts, {}, false);
+    const startPeople = pinned !== null ? this.people.filter((p) => p !== pinned) : this.people;
+    const startShifts = pinned !== null ? this.activeShifts.filter((s) => s !== INTERMEDIO) : this.activeShifts;
+    const startCurrent: Record<string, string> = pinned !== null ? { [pinned]: INTERMEDIO } : {};
+    backtrack(startPeople, startShifts, startCurrent, false);
     if (bestAssignment === null) {
-      // Relaja la restricción "no repetir" si no hubo combinación válida
-      // (caso extremo, no debería pasar con el equipo actual).
-      backtrack(remaining, bigShifts, {}, true);
+      // Relaja "no repetir turno" si no hubo ninguna combinación válida.
+      backtrack(startPeople, startShifts, startCurrent, true);
     }
     return bestAssignment ?? {};
   }
-}
-
-// ---------------------------------------------------------------------------
-// Regla especial de Madrugada: descansa domingo, corriéndose hacia atrás si
-// el domingo (y los días previos, en cascada) no están disponibles.
-// ---------------------------------------------------------------------------
-function madrugadaRestDay(cycleDates: Date[], emp: Employee, holidays: Record<string, string>): string {
-  // cycleDates va en orden Lunes..Domingo (7 días). Busca desde el domingo
-  // hacia atrás el primer día en que la persona no esté excluida por
-  // feriado (si es Fape) o por vacaciones.
-  for (let i = cycleDates.length - 1; i >= 0; i--) {
-    const d = cycleDates[i]!;
-    const iso = toIso(d);
-    if (isFape(emp) && has(holidays, iso)) continue;
-    if (enVacaciones(emp, iso)) continue;
-    return weekdayName(d);
-  }
-  return weekdayName(cycleDates[cycleDates.length - 1]!); // caso extremo: semana entera excluida
 }
 
 // ---------------------------------------------------------------------------
@@ -382,46 +369,13 @@ export function* generateSchedule(
   employees: Employee[],
   holidays: Record<string, string>,
   scheduleLength: number = SCHEDULE_LENGTH,
+  previousState: PreviousState = {},
 ): Generator<ScheduleEvent> {
   const available = employees.filter((e) => e.disponible);
   const names = available.map((e) => e.nombre);
   const byName: Record<string, Employee> = Object.fromEntries(available.map((e) => [e.nombre, e]));
 
-  // Día de descanso fijo balanceado para quien no tenga uno ya definido (el
-  // host puede fijarlo manualmente por props). No se muta el Employee
-  // recibido: se mantiene un mapa local aparte (ver nota al inicio del
-  // archivo).
-  const userSetRestDay = new Set(available.filter((e) => e.dia_descanso).map((e) => e.nombre));
-  const restDayByName: Record<string, string> = {};
-  available.forEach((e, i) => {
-    restDayByName[e.nombre] = e.dia_descanso ?? WEEKEND_ORDER[i % WEEKEND_ORDER.length]!;
-  });
-
-  // Madrugada (regla especial) solo rota entre quienes descansan domingo.
-  // Si nadie quedó así, se fuerza a alguien -de preferencia a quien no haya
-  // elegido su día a mano- porque Madrugada siempre necesita a alguien
-  // elegible.
-  if (available.length > 0 && !available.some((e) => restDayByName[e.nombre] === 'Domingo')) {
-    const autoAssigned = available.filter((e) => !userSetRestDay.has(e.nombre));
-    const target = autoAssigned[0] ?? available[0]!;
-    restDayByName[target.nombre] = 'Domingo';
-    yield {
-      type: 'log',
-      message: `⚠ Nadie tenía descanso fijo en Domingo; se ajustó a ${target.nombre} (Madrugada solo puede asignarse a quien descanse domingo).`,
-    };
-  }
-
-  const madrugadaPool = available.filter((e) => restDayByName[e.nombre] === 'Domingo').map((e) => e.nombre);
-
   yield { type: 'log', message: `Equipo disponible: ${names.join(', ') || '(ninguno)'}` };
-  yield {
-    type: 'log',
-    message: 'Día de descanso fijo asignado: ' + names.map((n) => `${n}=${restDayByName[n]}`).join(', '),
-  };
-  yield {
-    type: 'log',
-    message: `Elegibles para Madrugada (descansan domingo): ${madrugadaPool.join(', ')}`,
-  };
 
   const dates = buildDateRange(startDate, scheduleLength);
   const isoDates = dates.map(toIso);
@@ -442,7 +396,269 @@ export function* generateSchedule(
     yield { type: 'log', message: '⚠ Turno Intermedio omitido: equipo disponible <= 5 personas.' };
   }
 
-  const planner = new CyclePlanner(names, activeShifts, capacity, restDayByName, { [MADRUGADA]: madrugadaPool });
+  // Normaliza el estado previo (semana anterior al horario).
+  const prevShiftOf: Record<string, string | undefined> = {};
+  const prevRestOf: Record<string, string | undefined> = {};
+  for (const p of names) {
+    const st = has(previousState, p) ? previousState[p] : undefined;
+    if (!st) continue;
+    if (st.turno !== undefined && st.turno !== '') {
+      if ((activeShifts as string[]).includes(st.turno)) prevShiftOf[p] = st.turno;
+      else {
+        yield {
+          type: 'log',
+          message: `⚠ ${p}: turno anterior "${st.turno}" se ignora (no es un turno activo: ${activeShifts.join(', ')}).`,
+        };
+      }
+    }
+    if (prevShiftOf[p] === MADRUGADA) {
+      prevRestOf[p] = 'Domingo';
+      if (st.descanso && st.descanso !== 'Domingo') {
+        yield {
+          type: 'log',
+          message: `⚠ ${p}: venía de Madrugada, su descanso anterior se toma como Domingo (se ignora "${st.descanso}").`,
+        };
+      }
+    } else if (st.descanso !== undefined && st.descanso !== '') {
+      if (REST_ROTATION.includes(st.descanso)) prevRestOf[p] = st.descanso;
+      else {
+        yield {
+          type: 'log',
+          message: `⚠ ${p}: descanso anterior "${st.descanso}" se ignora (solo Viernes, Sábado o Domingo).`,
+        };
+      }
+    }
+  }
+  // Régimen "descanso por turno" (confirmado 2026-11-14): solo con Intermedio
+  // activo. Madrugada descansa Domingo, Intermedio Viernes, y en Mañana/Tarde
+  // uno Sábado y otro Domingo. Viernes y Domingo Intermedio no existe.
+  const shiftRest = activeShifts.includes(INTERMEDIO);
+
+  // Nuevo ingreso (curva de aprendizaje): una semana es "de aprendizaje" si el
+  // rango intersecta su tramo Lunes-Sábado; esa persona queda fija en
+  // Intermedio de Lunes a Sábado y descansa Domingo. La última posición es la
+  // semana de lookahead.
+  const onboardByWeek: (string | null)[] = Array.from({ length: cycles.length + 1 }, () => null);
+  if (!shiftRest) {
+    for (const e of available) {
+      if (e.nuevo_ingreso) {
+        yield {
+          type: 'log',
+          message: `⚠ ${e.nombre}: nuevo ingreso se ignora (el turno Intermedio no está activo con <= 5 personas disponibles).`,
+        };
+      }
+    }
+  } else {
+    const onboardEmployees = available.filter((e) => e.nuevo_ingreso);
+    for (let c = 0; c < onboardByWeek.length; c++) {
+      const base = c < cycles.length ? cycles[c]! : cycles[cycles.length - 1]!.map((d) => {
+        const nd = new Date(d);
+        nd.setDate(nd.getDate() + 7);
+        return nd;
+      });
+      const isoMon = toIso(base[0]!);
+      const isoSat = toIso(base[5]!);
+      const cands = onboardEmployees.filter((e) => e.nuevo_ingreso!.inicio <= isoSat && e.nuevo_ingreso!.fin >= isoMon);
+      if (cands.length === 0) continue;
+      onboardByWeek[c] = cands[0]!.nombre;
+      if (cands.length > 1 && c < cycles.length) {
+        yield {
+          type: 'log',
+          message: `⚠ Semana ${c + 1}: varios nuevos ingresos coinciden; queda fijado ${cands[0]!.nombre} y se ignoran ${cands
+            .slice(1)
+            .map((e) => e.nombre)
+            .join(', ')}.`,
+        };
+      }
+    }
+  }
+  const shiftsForDay = (wname: string, weekIdx: number): Turno[] => {
+    if (!shiftRest) return activeShifts;
+    if (wname === 'Domingo') return activeShifts.filter((s) => s !== INTERMEDIO);
+    if (wname === 'Viernes' && onboardByWeek[weekIdx] === null) return activeShifts.filter((s) => s !== INTERMEDIO);
+    return activeShifts;
+  };
+
+  const initialLastRest: Record<string, string | null> = {};
+  for (const e of available) {
+    if (shiftRest) {
+      const fromFriday =
+        prevRestOf[e.nombre] === 'Viernes' || (prevShiftOf[e.nombre] === INTERMEDIO && prevRestOf[e.nombre] === undefined);
+      initialLastRest[e.nombre] = fromFriday ? 'Viernes' : null;
+      continue;
+    }
+    const known = prevRestOf[e.nombre];
+    if (known !== undefined) initialLastRest[e.nombre] = known;
+    else {
+      const fixedIdx = e.dia_descanso ? REST_ROTATION.indexOf(e.dia_descanso) : -1;
+      initialLastRest[e.nombre] = fixedIdx >= 0 ? REST_ROTATION[(fixedIdx + 2) % 3]! : null;
+    }
+  }
+
+  const planner = new CyclePlanner(names, activeShifts, capacity, {
+    prevShift: prevShiftOf,
+    lastRest: initialLastRest,
+    shiftRest,
+  });
+
+  // Pasada 1: turno de cada persona en cada semana. En el régimen por turno
+  // se planifica UNA semana extra de lookahead (no sale en el resultado).
+  const cyclePlanFull: Record<string, string>[] = Array.from(
+    { length: cycles.length + (shiftRest ? 1 : 0) },
+    (_, c) => planner.assignCycle(c, onboardByWeek[c] ?? null, onboardByWeek[c + 1] ?? null),
+  );
+  const cyclePlan = cyclePlanFull.slice(0, cycles.length);
+
+  const restByWeek: Record<string, string[]> = {};
+  if (shiftRest) {
+    for (const e of available) {
+      if (e.dia_descanso) {
+        yield {
+          type: 'log',
+          message: `⚠ ${e.nombre}: dia_descanso "${e.dia_descanso}" se ignora; con Intermedio activo el descanso lo define el turno.`,
+        };
+      }
+    }
+    for (const p of names) restByWeek[p] = [];
+    const satCount: Record<string, number> = Object.fromEntries(names.map((p) => [p, 0]));
+    const lastSat: Record<string, boolean> = Object.fromEntries(names.map((p) => [p, false]));
+    for (let c = 0; c < cycles.length; c++) {
+      const plan = cyclePlan[c]!;
+      const next = cyclePlanFull[c + 1];
+      const cameFromFriday = (p: string): boolean =>
+        c === 0 ? initialLastRest[p] === 'Viernes' : restByWeek[p]![c - 1] === 'Viernes';
+      const onboardWeek = onboardByWeek[c] ?? null;
+      const weekRest: Record<string, string> = {};
+      for (const p of names) {
+        if (!has(plan, p)) weekRest[p] = '';
+        else if (plan[p] === MADRUGADA) weekRest[p] = 'Domingo';
+        else if (plan[p] === INTERMEDIO) weekRest[p] = p === onboardWeek ? 'Domingo' : 'Viernes';
+      }
+      for (const shift of [MANANA, TARDE]) {
+        const members = names.filter((p) => plan[p] === shift);
+        if (shift === TARDE && onboardWeek !== null && members.length === 2) {
+          // Semana de aprendizaje: Intermedio existe el Viernes, así que en
+          // Tarde uno descansa Sábado y el otro Viernes (no Domingo).
+          const noFriday = (p: string): boolean => next?.[p] === MADRUGADA || p === (onboardByWeek[c + 1] ?? null);
+          const sortedT = [...members].sort(
+            (a, b) =>
+              Number(noFriday(b)) - Number(noFriday(a)) ||
+              Number(cameFromFriday(b)) - Number(cameFromFriday(a)) ||
+              satCount[a]! - satCount[b]! ||
+              Number(!lastSat[b]) - Number(!lastSat[a]) ||
+              names.indexOf(a) - names.indexOf(b),
+          );
+          weekRest[sortedT[0]!] = 'Sábado';
+          weekRest[sortedT[1]!] = 'Viernes';
+          if (noFriday(sortedT[1]!)) {
+            yield {
+              type: 'log',
+              message: `⚠ Semana ${c + 1} (aprendizaje): ${sortedT[1]} no debería descansar Viernes (tiene Madrugada o nuevo ingreso la semana siguiente) pero ambos de Tarde caen en ese caso.`,
+            };
+          }
+          continue;
+        }
+        const nextFlag = (p: string): boolean => (shift === TARDE ? next?.[p] === MADRUGADA : next?.[p] === INTERMEDIO);
+        const order = (p: string): number => names.indexOf(p);
+        const sorted = [...members].sort(
+          (a, b) =>
+            Number(cameFromFriday(b)) - Number(cameFromFriday(a)) ||
+            Number(nextFlag(b)) - Number(nextFlag(a)) ||
+            satCount[a]! - satCount[b]! ||
+            Number(!lastSat[b]) - Number(!lastSat[a]) ||
+            order(a) - order(b),
+        );
+        sorted.forEach((p, i) => {
+          if (i === 0 && (members.length > 1 || cameFromFriday(p))) weekRest[p] = 'Sábado';
+          else weekRest[p] = 'Domingo';
+        });
+        if (members.length === 1 && !cameFromFriday(members[0]!)) weekRest[members[0]!] = 'Domingo';
+      }
+      for (const p of names) {
+        if (has(plan, p) && cameFromFriday(p) && (plan[p] === MADRUGADA || weekRest[p] === 'Domingo')) {
+          yield {
+            type: 'log',
+            message: `⚠ ${p} descansó el Viernes y en la semana ${c + 1} tiene ${plan[p]} y descansa ${weekRest[p]}: quedarían 8 días seguidos.`,
+          };
+        }
+      }
+      for (const p of names) {
+        restByWeek[p]!.push(weekRest[p]!);
+        const sat = weekRest[p] === 'Sábado';
+        if (sat) satCount[p] = (satCount[p] ?? 0) + 1;
+        lastSat[p] = sat;
+      }
+    }
+  } else {
+  // Pasada 2: descanso rotativo Viernes -> Sábado -> Domingo (avanza una
+  // posición por semana, también en semanas de banca). Quien tiene
+  // Madrugada descansa siempre Domingo esa semana.
+  const startIdx: Record<string, number> = {};
+  const toBalance: string[] = [];
+  for (const e of available) {
+    const prevRest = prevRestOf[e.nombre];
+    if (prevRest !== undefined) {
+      startIdx[e.nombre] = (REST_ROTATION.indexOf(prevRest) + 1) % REST_ROTATION.length;
+      if (e.dia_descanso && e.dia_descanso !== REST_ROTATION[startIdx[e.nombre]!]) {
+        yield {
+          type: 'log',
+          message: `⚠ ${e.nombre}: dia_descanso "${e.dia_descanso}" se ignora; el estado previo (descanso ${prevRest}) manda.`,
+        };
+      }
+      continue;
+    }
+    const fixed = e.dia_descanso ? REST_ROTATION.indexOf(e.dia_descanso) : -1;
+    if (fixed >= 0) {
+      startIdx[e.nombre] = fixed;
+      continue;
+    }
+    if (e.dia_descanso) {
+      yield {
+        type: 'log',
+        message: `⚠ ${e.nombre}: dia_descanso "${e.dia_descanso}" se ignora (solo Viernes, Sábado o Domingo).`,
+      };
+    }
+    const c1 = cyclePlan.findIndex((a) => a[e.nombre] === MADRUGADA);
+    if (c1 >= 0) startIdx[e.nombre] = (((2 - c1) % 3) + 3) % 3; // rotación en Domingo justo esa semana
+    else toBalance.push(e.nombre);
+  }
+  const startCounts = [0, 0, 0];
+  for (const p of Object.keys(startIdx)) startCounts[startIdx[p]!]! += 1;
+  for (const p of toBalance) {
+    let idx = 0;
+    for (let i = 1; i < REST_ROTATION.length; i++) if (startCounts[i]! < startCounts[idx]!) idx = i;
+    startIdx[p] = idx;
+    startCounts[idx]! += 1;
+  }
+
+  for (const p of names) {
+    const days: string[] = [];
+    for (let c = 0; c < cycles.length; c++) {
+      const rotationDay =
+        c === 0
+          ? REST_ROTATION[startIdx[p]!]!
+          : REST_ROTATION[(REST_ROTATION.indexOf(days[c - 1]!) + 1) % REST_ROTATION.length]!;
+      if (cyclePlan[c]![p] === MADRUGADA) {
+        days.push('Domingo');
+        if (rotationDay !== 'Domingo') {
+          yield {
+            type: 'log',
+            message: `↪ ${p} (Madrugada) descansa Domingo en la semana ${c + 1}; su rotación indicaba ${rotationDay}.`,
+          };
+        }
+      } else {
+        days.push(rotationDay);
+      }
+    }
+    restByWeek[p] = days;
+  }
+  }
+  yield {
+    type: 'log',
+    message:
+      'Descanso por semana: ' +
+      names.map((p) => `${p}=${restByWeek[p]!.map((d, c) => (has(cyclePlan[c]!, p) ? d.slice(0, 3) : '—')).join('>')}`).join(', '),
+  };
 
   // grid[persona][fechaIso] = estado (turno / descanso / feriado / vacaciones)
   const grid: Record<string, Record<string, string>> = Object.fromEntries(names.map((n) => [n, {}]));
@@ -457,13 +673,14 @@ export function* generateSchedule(
   );
 
   const cumulativeWorkdays: Record<string, number> = Object.fromEntries(names.map((n) => [n, 0]));
+  const dayShiftsMap: Record<string, string[]> = {};
 
   const totalDays = dates.length;
   let daysDone = 0;
 
   for (let cycleIdx = 0; cycleIdx < cycles.length; cycleIdx++) {
     const cycleDates = cycles[cycleIdx]!;
-    const cycleAssignment = planner.assignCycle(cycleIdx);
+    const cycleAssignment = cyclePlan[cycleIdx]!;
     const resumen = Object.entries(cycleAssignment)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([p, s]) => `${p}->${s}`)
@@ -473,24 +690,7 @@ export function* generateSchedule(
       message: `[Ciclo ${cycleIdx + 1}] ${toIso(cycleDates[0]!)} a ${toIso(cycleDates[cycleDates.length - 1]!)}: ${resumen}`,
     };
 
-    // Regla especial de Madrugada (ver docstring de engine.py, punto 10):
-    // quien tiene Madrugada este ciclo completo descansa domingo (corrido
-    // hacia atrás si hace falta).
-    const effectiveRestDay: Record<string, string> = Object.fromEntries(names.map((p) => [p, restDayByName[p]!]));
-    const isFullWeek = cycleDates.length === CYCLE_LENGTH;
-    if (isFullWeek) {
-      const madrugadaNow = Object.entries(cycleAssignment).find(([, s]) => s === MADRUGADA)?.[0];
-      if (madrugadaNow !== undefined) {
-        const restDay = madrugadaRestDay(cycleDates, byName[madrugadaNow]!, holidays);
-        effectiveRestDay[madrugadaNow] = restDay;
-        if (restDay !== 'Domingo') {
-          yield {
-            type: 'log',
-            message: `↪ ${madrugadaNow} (Madrugada) descansa ${restDay} en vez de Domingo este ciclo (feriado/vacaciones el domingo).`,
-          };
-        }
-      }
-    }
+    const effectiveRestDay: Record<string, string> = Object.fromEntries(names.map((p) => [p, restByWeek[p]![cycleIdx]!]));
 
     // Agrupa personas por turno este ciclo.
     const peopleByShift: Record<string, string[]> = Object.fromEntries(activeShifts.map((s) => [s, [] as string[]]));
@@ -503,8 +703,7 @@ export function* generateSchedule(
       const isHoliday = has(holidays, iso);
 
       // 1) Disponibilidad personal del día, independiente del turno:
-      //    descanso (fijo, o el efectivo de la regla especial de
-      //    Madrugada/transición), feriado para Fape, o vacaciones.
+      //    descanso de la semana, feriado para Fape, o vacaciones.
       const personalStatus: Record<string, string> = {};
       for (const p of Object.keys(cycleAssignment)) {
         const emp = byName[p]!;
@@ -517,10 +716,19 @@ export function* generateSchedule(
         }
       }
 
+      const dayShifts = shiftsForDay(wname, cycleIdx);
+      dayShiftsMap[iso] = [...dayShifts];
+
       const presentByShift: Record<string, string[]> = {};
-      for (const shift of activeShifts) {
+      for (const shift of dayShifts) {
         presentByShift[shift] = (peopleByShift[shift] ?? []).filter((p) => !has(personalStatus, p));
       }
+
+      // Floaters: con turno esta semana, presentes hoy, pero su turno no
+      // existe hoy (Intermedio en Viernes/Domingo).
+      const floaters = Object.keys(cycleAssignment).filter(
+        (p) => !has(personalStatus, p) && !(dayShifts as string[]).includes(cycleAssignment[p]!),
+      );
 
       // 2) Turnos grandes (capacidad > 1): por defecto trabajan TODOS los
       //    presentes (no se fuerza ninguna reducción preventiva: eso es lo
@@ -528,7 +736,7 @@ export function* generateSchedule(
       //    tenía realmente ese día libre). Solo se reduce un turno grande
       //    cuando, más abajo, haga falta prestar a alguien.
       const keptWorking: Record<string, string[]> = {};
-      for (const shift of activeShifts) {
+      for (const shift of dayShifts) {
         if (capacity[shift]! > 1) keptWorking[shift] = [...presentByShift[shift]!];
       }
 
@@ -539,10 +747,92 @@ export function* generateSchedule(
       //    termina trabajando). REGLA DE SÁBADO: ese día se prefiere pedirle
       //    a Mañana antes que a cualquier otro turno. El préstamo es
       //    siempre reactivo, nunca preventivo.
-      const shiftsNeedingCover = activeShifts.filter((shift) => presentByShift[shift]!.length === 0);
+      const shiftsNeedingCover = dayShifts.filter((shift) => presentByShift[shift]!.length === 0);
       const substitutions: Record<string, string> = {};
+      const freeFloaters = (): string[] => floaters.filter((f) => !has(substitutions, f));
 
-      for (const shift of shiftsNeedingCover) {
+      const pending: Turno[] = [...shiftsNeedingCover];
+      for (let pi = 0; pi < pending.length; pi++) {
+        const shift = pending[pi]!;
+
+        // REGLA DE DOMINGO: quien descansó el Sábado se considera primero
+        // para cubrir Madrugada el Domingo de esa semana.
+        if (wname === 'Domingo' && shift === MADRUGADA) {
+          const satResters = Object.keys(cycleAssignment)
+            .filter(
+              (p) =>
+                effectiveRestDay[p] === 'Sábado' &&
+                !has(personalStatus, p) &&
+                !has(substitutions, p) &&
+                (capacity[cycleAssignment[p]!]! > 1
+                  ? (keptWorking[cycleAssignment[p]!] ?? []).includes(p)
+                  : (presentByShift[cycleAssignment[p]!] ?? []).includes(p)),
+            )
+            .map((p) => {
+              const origin = cycleAssignment[p]!;
+              const direct = capacity[origin]! > 1 && keptWorking[origin]!.length > 1;
+              const nextMad = cyclePlanFull[cycleIdx + 1]?.[p] === MADRUGADA;
+              return { p, origin, direct, nextMad };
+            });
+          satResters.sort(
+            (a, b) =>
+              Number(b.direct) - Number(a.direct) ||
+              Number(b.nextMad) - Number(a.nextMad) ||
+              Number(shiftRest && b.origin === TARDE) - Number(shiftRest && a.origin === TARDE) ||
+              cumulativeWorkdays[a.p]! - cumulativeWorkdays[b.p]!,
+          );
+          const first = satResters[0];
+          if (first) {
+            const { p, origin, direct } = first;
+            if (direct) {
+              keptWorking[origin] = keptWorking[origin]!.filter((x) => x !== p);
+              substitutions[p] = shift;
+              resolvedMoves.push({ fecha: iso, dia: wname, persona: p, turno_cubierto: shift, turno_origen: origin });
+              yield {
+                type: 'log',
+                message: `↪ ${p} (descansó el Sábado) cubre ${shift} el ${iso} (${wname}), bajando ${origin} a ${keptWorking[origin]!.length} persona(s) ese día, para que ${shift} no quede vacío.`,
+              };
+              continue;
+            }
+            let spare = 0;
+            for (const t of dayShifts) {
+              if (capacity[t]! > 1 && t !== origin) spare += Math.max(0, keptWorking[t]!.length - 1);
+            }
+            spare += freeFloaters().length;
+            const gapsRestantes = pending.length - pi - 1;
+            if (spare >= gapsRestantes + 1) {
+              presentByShift[origin] = presentByShift[origin]!.filter((x) => x !== p);
+              if (capacity[origin]! > 1) keptWorking[origin] = keptWorking[origin]!.filter((x) => x !== p);
+              substitutions[p] = shift;
+              resolvedMoves.push({ fecha: iso, dia: wname, persona: p, turno_cubierto: shift, turno_origen: origin });
+              yield {
+                type: 'log',
+                message: `↪ ${p} (descansó el Sábado) cubre ${shift} el ${iso} (${wname}); ${origin} se cubre con un préstamo.`,
+              };
+              pending.push(origin as Turno);
+              continue;
+            }
+          }
+        }
+
+        // Un floater (su turno no existe hoy) cubre el hueco antes que cualquier préstamo.
+        const floater = freeFloaters()[0];
+        if (floater !== undefined) {
+          substitutions[floater] = shift;
+          resolvedMoves.push({
+            fecha: iso,
+            dia: wname,
+            persona: floater,
+            turno_cubierto: shift,
+            turno_origen: cycleAssignment[floater]!,
+          });
+          yield {
+            type: 'log',
+            message: `↪ ${floater} (${cycleAssignment[floater]}, sin turno este día) cubre ${shift} el ${iso}`,
+          };
+          continue;
+        }
+
         const priority = (origin: string): number => (wname === 'Sábado' && origin === MANANA ? 0 : 1);
 
         const candidates: [number, number, string, string][] = [];
@@ -562,8 +852,31 @@ export function* generateSchedule(
         };
       }
 
+      // 3b) Floater que sigue sin usar: apoyo en el turno de capacidad > 1
+      //     con menos gente; empate -> el turno de la semana siguiente si
+      //     es uno de los empatados, si no Tarde.
+      for (const f of freeFloaters()) {
+        const load = (t: string): number =>
+          (keptWorking[t]?.length ?? 0) + Object.values(substitutions).filter((s) => s === t).length;
+        const options = dayShifts.filter((t) => capacity[t]! > 1 && load(t) < capacity[t]!);
+        if (options.length === 0) {
+          yield { type: 'log', message: `⚠ ${f} (${cycleAssignment[f]}) no encontró turno de apoyo el ${iso}.` };
+          continue;
+        }
+        const minLoad = Math.min(...options.map(load));
+        const tied = options.filter((t) => load(t) === minLoad);
+        const nextShift = cyclePlanFull[cycleIdx + 1]?.[f];
+        const target = (nextShift !== undefined && tied.includes(nextShift as Turno) ? nextShift : tied.includes(TARDE) ? TARDE : tied[0]!) as Turno;
+        substitutions[f] = target;
+        resolvedMoves.push({ fecha: iso, dia: wname, persona: f, turno_cubierto: target, turno_origen: cycleAssignment[f]! });
+        yield {
+          type: 'log',
+          message: `↪ ${f} (${cycleAssignment[f]}, sin turno este día) apoya ${target} el ${iso}`,
+        };
+      }
+
       // 4) Vuelca el resultado del día a la grilla.
-      for (const shift of activeShifts) {
+      for (const shift of dayShifts) {
         const cap = capacity[shift]!;
         const workers: string[] = cap > 1 ? [...keptWorking[shift]!] : [...presentByShift[shift]!];
         for (const [p, s] of Object.entries(substitutions)) if (s === shift) workers.push(p);
@@ -585,7 +898,7 @@ export function* generateSchedule(
         }
       }
 
-      // Quien no quedó trabajando hoy: su motivo personal (descanso fijo /
+      // Quien no quedó trabajando hoy: su motivo personal (descanso /
       // feriado / vacaciones), o descanso "de sobra" si no terminó
       // prestado a un turno escaso.
       for (const p of Object.keys(cycleAssignment)) {
@@ -631,9 +944,14 @@ export function* generateSchedule(
     employees: names,
     employee_types: Object.fromEntries(available.map((e) => [e.nombre, e.tipo])),
     employee_emails: Object.fromEntries(available.map((e) => [e.nombre, e.correo ?? ''])),
-    rest_days: restDayByName,
+    rest_days: Object.fromEntries(names.map((p) => [p, restByWeek[p]![0] ?? ''])),
+    rest_days_by_week: Object.fromEntries(
+      names.map((p) => [p, restByWeek[p]!.map((d, c) => (has(cyclePlan[c]!, p) ? d : ''))]),
+    ),
+    shift_by_week: Object.fromEntries(names.map((p) => [p, cyclePlan.map((a) => a[p] ?? SIN_ASIGNAR)])),
     grid,
     turnos_por_dia: turnosPorDia,
+    day_shifts: dayShiftsMap,
     alerts,
     resolved_moves: resolvedMoves,
     holidays: Object.fromEntries(
