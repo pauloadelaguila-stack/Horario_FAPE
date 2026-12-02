@@ -140,7 +140,7 @@ diseño, escribir el brief, y la revisión/verificación final.
   expreso. Todo marcado nuevo debe quedar oculto o neutro en la
   original.
 - Paleta moderna (dada por el usuario): rojo `#E51E26`, rojo profundo
-  `#B71919`, rojo suave `#FFE8E8`, coral de fin de semana `#FFF5F1`,
+  `#B71919`, rojo suave `#FFE8E8`, coral de fin de semana `#FFE9DC`,
   fondo `#F4F5FA`, píldoras `#F0F2F6`, texto `#172B4D`. El rojo es para
   acciones y la cabecera de lunes a viernes; las celdas van en blanco y
   sin colores por turno.
@@ -178,10 +178,13 @@ diseño, escribir el brief, y la revisión/verificación final.
 - Modales con calendario comparten `_renderCalendarGrid`. No se pueden
   marcar vacaciones sobre un CyberDay. CyberDay es solo visual.
 - Excel: paleta propia en `excel-export.ts`, sin fondo de color en las
-  celdas de datos. Imagen: `html-to-image` con la clase `.capturing`.
+  celdas de datos. Imagen: `html-to-image` (JPG, calidad 0.95) con la clase `.capturing`.
 - "Equipo (dev)": alta y baja de colaboradores detrás de
   `allowTeamEditing` (apagado por defecto); es herramienta de
   desarrollo, no el panel de equipo del host.
+- Nuevo ingreso se identifica de forma sutil: un punto junto a "Intermedio" en la semana que corresponde (solo vista moderna) y una píldora con el conteo en el ítem "Nuevo ingreso" del menú Configuración. Detalle en `docs/interfaz.md`, sección 2026-11-19.
+- Aviso de drag-and-drop (`_dragWarning`) como toast flotante (abajo, centrado, se autocierra a los 3s o con ✕); los avisos DENTRO de un modal (`_calendarWarning`/`_teamWarning`) siguen siendo banner inline a propósito, no se tocaron. Detalle en `docs/interfaz.md`.
+- "Cubrir turno excepcional" / "Quitar del turno": clic en CUALQUIER celda de "Por turno" (con nombre o vacía, incluido `********` estructural) abre un modal — vacía: asignar a mano o marcarla cubierta sin nombre; con alguien: "Quitar" (sin asignar) o "Quitar y marcar descanso" (caso excepcional). Todo reversible con otro clic — no recalcula `stats`. Solo la vista "Por turno" en vivo; Excel/Alertas no cambian. Detalle en `docs/interfaz.md`.
 
 ## Trampas ya pisadas (no repetir)
 

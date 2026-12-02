@@ -1,13 +1,13 @@
 import { LitElement, html, nothing, svg } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { toPng } from 'html-to-image';
+import { toJpeg } from 'html-to-image';
 import { sharedStyles } from '../styles/shared-styles.js';
 import type { Employee } from '../core/models.js';
 import { DESCANSO, FERIADO, VACACIONES, SIN_ASIGNAR, MADRUGADA, INTERMEDIO, SHIFT_HOURS, isTurnoActiveAt, weekdayName } from '../core/models.js';
 import { generateSchedule, nextMondayOnOrAfter, REST_ROTATION, activeShiftsAndCapacity } from '../core/engine.js';
 import { buildRecommendations, autoResolveSaturdayGaps, applyRecommendation } from '../core/recommendations.js';
 import { downloadWorkbook } from '../core/excel-export.js';
-import type { HolidayInput, CyberDayInput, PreviousState, ScheduleResult, Recommendation, RecommendationAction } from '../core/types.js';
+import type { HolidayInput, CyberDayInput, PreviousState, ScheduleResult, Recommendation, RecommendationAction, WeekBlock } from '../core/types.js';
 import { SCHEDULE_GENERATED_EVENT, shiftActiveOn } from '../core/types.js';
 import { LOGO_FP_DATA_URI, LOGO_FP_WIDTH, LOGO_FP_HEIGHT } from '../assets/logo-fp.js';
 
@@ -327,6 +327,18 @@ export class HorariosFape extends LitElement {
   private _dragWarning: string | null = null;
   private _dragWarningTimer?: ReturnType<typeof setTimeout>;
 
+  /** Celdas "SIN COBERTURA" cubiertas manualmente con un colaborador elegido
+   * a mano (confirmado 2026-11-19) — override explícito de las validaciones
+   * normales del drag-and-drop, para casos excepcionales. Clave = `posKey`. */
+  @state()
+  private _manualAssignedKeys: Set<string> = new Set();
+  /** Celdas "SIN COBERTURA" marcadas como cubiertas SIN asignar a nadie en el
+   * sistema (cobertura externa) — se muestran como "********" en vez de la
+   * alerta roja, con un punto discreto (`.manual-dot`) para no perder el
+   * rastro de que hubo un hueco real ahí. Clave = `posKey`. */
+  @state()
+  private _manualCoveredKeys: Set<string> = new Set();
+
   /** Copia local editable de `team` (el modal de Vacaciones le agrega
    * rangos a un colaborador directamente aquí, nunca a la propiedad
    * pública — mismo patrón que `_cyberDays`). `generate()` usa esta
@@ -341,6 +353,13 @@ export class HorariosFape extends LitElement {
   // código adicional.
   @state()
   private _showTeamModal = false;
+
+  // ------------------------------------------------- modal Cubrir turno excepcional
+  @state()
+  private _showCoverageModal = false;
+  private _coverageTarget: CellPos | null = null;
+  @state()
+  private _coverageEmployee = '';
 
   @state()
   private _newMemberName = '';
@@ -399,6 +418,7 @@ export class HorariosFape extends LitElement {
       'user-plus': svg`<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><line x1="19" y1="8" x2="19" y2="14"></line><line x1="16" y1="11" x2="22" y2="11"></line>`,
       'chevron-down': svg`<polyline points="6 9 12 15 18 9"></polyline>`,
       'calendar-days': svg`<rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line><line x1="8" y1="14" x2="8.01" y2="14"></line><line x1="12" y1="14" x2="12.01" y2="14"></line><line x1="16" y1="14" x2="16.01" y2="14"></line><line x1="8" y1="18" x2="8.01" y2="18"></line><line x1="12" y1="18" x2="12.01" y2="18"></line>`,
+      'alert-triangle': svg`<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line>`,
       moon: svg`<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>`,
       sunrise: svg`<path d="M17 18a5 5 0 0 0-10 0"></path><line x1="12" y1="2" x2="12" y2="9"></line><line x1="4.22" y1="10.22" x2="5.64" y2="11.64"></line><line x1="1" y1="18" x2="3" y2="18"></line><line x1="21" y1="18" x2="23" y2="18"></line><line x1="18.36" y1="11.64" x2="19.78" y2="10.22"></line><line x1="23" y1="22" x2="1" y2="22"></line><polyline points="8 6 12 2 16 6"></polyline>`,
     };
@@ -524,6 +544,8 @@ export class HorariosFape extends LitElement {
     this._logs = [];
     this._progress = 0;
     this._result = null;
+    this._manualAssignedKeys = new Set();
+    this._manualCoveredKeys = new Set();
     const startedAt = Date.now();
 
     const holidaysMap = Object.fromEntries(this.holidays.map((h) => [h.fecha, h.nombre]));
@@ -584,7 +606,7 @@ export class HorariosFape extends LitElement {
     await downloadWorkbook(this._result, `Horario_TI_${this._result.start_date}.xlsx`);
   }
 
-  /** Descarga la tabla activa como imagen PNG con `html-to-image`. Para
+  /** Descarga la tabla activa como imagen JPG con `html-to-image`. Para
    * capturar el contenido completo (no solo lo visible sin scrollear), se
    * agrega momentáneamente la clase `.capturing` (ver shared-styles.ts,
    * pone `overflow: visible` mientras dura la captura) y se mide el
@@ -604,10 +626,10 @@ export class HorariosFape extends LitElement {
       await new Promise((resolve) => requestAnimationFrame(resolve));
       const width = node.scrollWidth;
       const height = node.scrollHeight;
-      const dataUrl = await toPng(node, { backgroundColor: '#ffffff', width, height, pixelRatio: 2 });
+      const dataUrl = await toJpeg(node, { backgroundColor: '#ffffff', width, height, pixelRatio: 2, quality: 0.95 });
       const a = document.createElement('a');
       a.href = dataUrl;
-      a.download = `Horario_TI_${this._result.start_date}.png`;
+      a.download = `Horario_TI_${this._result.start_date}.jpg`;
       a.click();
     } finally {
       node.style.width = prevWidth;
@@ -953,6 +975,25 @@ export class HorariosFape extends LitElement {
     this._calendarAnchor = null;
   }
 
+  /** Persona en curva de aprendizaje (nuevo ingreso) cuya semana de Intermedio
+   * incluye esta semana — misma fórmula de overlap que usa el motor
+   * (`engine.ts`): no es un chequeo día a día, es toda la semana si el rango
+   * la toca. A lo sumo una persona a la vez (regla del negocio). */
+  private _onboardingEmployeeForWeek(week: WeekBlock): Employee | null {
+    if (week.dates.length < 6) return null;
+    const isoMon = week.dates[0]!;
+    const isoSat = week.dates[5]!;
+    return (
+      this._team.find((e) => e.nuevo_ingreso && e.nuevo_ingreso.inicio <= isoSat && e.nuevo_ingreso.fin >= isoMon) ??
+      null
+    );
+  }
+
+  /** Cuántas personas tienen un rango de nuevo ingreso registrado ahora mismo. */
+  private _onboardCount(): number {
+    return this._team.filter((e) => e.nuevo_ingreso).length;
+  }
+
   private _openOnboardModal = (): void => {
     if (!this._result) return;
     this._onboardEmployee = this._team.find((e) => e.disponible === true)?.nombre ?? '';
@@ -1023,6 +1064,109 @@ export class HorariosFape extends LitElement {
 
   private _removeOnboard = (nombre: string): void => {
     this._team = this._team.map((e) => (e.nombre === nombre ? { ...e, nuevo_ingreso: null } : e));
+  };
+
+  // ------------------------------------------------- modal Cubrir turno excepcional
+  private _openCoverageModal(pos: CellPos): void {
+    if (!this._result) return;
+    const data = this._result;
+    const candidates = this._team.filter(
+      (e) => e.disponible === true && !this._worksAnotherShiftThatDay(data, pos.date, pos, e.nombre),
+    );
+    const free = candidates.find((e) => !this._fixedStatusThatDay(data, pos.date, e.nombre));
+    this._coverageTarget = pos;
+    this._coverageEmployee = (free ?? candidates[0])?.nombre ?? '';
+    this._calendarWarning = null;
+    this._showCoverageModal = true;
+  }
+
+  private _closeCoverageModal = (): void => {
+    this._showCoverageModal = false;
+    this._coverageTarget = null;
+  };
+
+  private _onCoverageEmployeeChange = (e: Event): void => {
+    this._coverageEmployee = (e.target as HTMLSelectElement).value;
+  };
+
+  private _confirmCoverageAssign = (): void => {
+    if (!this._result || !this._coverageTarget) return;
+    const data = this._result;
+    const pos = this._coverageTarget;
+    const name = this._coverageEmployee;
+    if (!name) {
+      this._calendarWarning = 'Elegí un colaborador.';
+      return;
+    }
+    if (this._worksAnotherShiftThatDay(data, pos.date, pos, name)) {
+      this._calendarWarning = `${name} ya tiene un turno asignado el ${pos.date}.`;
+      return;
+    }
+    this._setSlot(data, pos, name);
+    (data.grid[name] ??= {})[pos.date] = pos.shift;
+    const key = posKey(pos);
+    this._manualAssignedKeys = new Set(this._manualAssignedKeys).add(key);
+    if (this._manualCoveredKeys.has(key)) {
+      const next = new Set(this._manualCoveredKeys);
+      next.delete(key);
+      this._manualCoveredKeys = next;
+    }
+    this._result = { ...data };
+    this._flash([key]);
+    this._calendarWarning = null;
+    this._showCoverageModal = false;
+    this._coverageTarget = null;
+  };
+
+  private _toggleGapCovered = (): void => {
+    if (!this._coverageTarget) return;
+    const key = posKey(this._coverageTarget);
+    const next = new Set(this._manualCoveredKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    this._manualCoveredKeys = next;
+    this._showCoverageModal = false;
+    this._coverageTarget = null;
+  };
+
+  private _removeAssignment = (): void => {
+    if (!this._result || !this._coverageTarget) return;
+    const data = this._result;
+    const pos = this._coverageTarget;
+    const name = this._getSlot(data, pos);
+    if (!name) return;
+    this._setSlot(data, pos, '');
+    (data.grid[name] ??= {})[pos.date] = DESCANSO;
+    const key = posKey(pos);
+    if (this._manualAssignedKeys.has(key)) {
+      const next = new Set(this._manualAssignedKeys);
+      next.delete(key);
+      this._manualAssignedKeys = next;
+    }
+    this._result = { ...data };
+    this._flash([key]);
+    this._showCoverageModal = false;
+    this._coverageTarget = null;
+  };
+
+  private _removeAssignmentOnly = (): void => {
+    if (!this._result || !this._coverageTarget) return;
+    const data = this._result;
+    const pos = this._coverageTarget;
+    const name = this._getSlot(data, pos);
+    if (!name) return;
+    this._setSlot(data, pos, '');
+    (data.grid[name] ??= {})[pos.date] = SIN_ASIGNAR;
+    const key = posKey(pos);
+    if (this._manualAssignedKeys.has(key)) {
+      const next = new Set(this._manualAssignedKeys);
+      next.delete(key);
+      this._manualAssignedKeys = next;
+    }
+    this._result = { ...data };
+    this._flash([key]);
+    this._showCoverageModal = false;
+    this._coverageTarget = null;
   };
 
   // ------------------------------------------------------- modal Equipo (dev)
@@ -1189,6 +1333,7 @@ export class HorariosFape extends LitElement {
 
   render() {
     const running = this._status === 'running';
+    const onboardCount = this._onboardCount();
     return html`
       <div class="app ${this._tableStyle === 'modern' ? 'ui-modern' : ''}">
         <header class="topbar">
@@ -1266,9 +1411,10 @@ export class HorariosFape extends LitElement {
                       ${this._icon('sun')}
                       <span><span class="toolbar-menu-title">Vacaciones</span><span class="toolbar-menu-desc">Registrar vacaciones por colaborador</span></span>
                     </button>
-                    <button class="toolbar-menu-item" role="menuitem" ?disabled=${!this._result} @click=${() => this._menuAction(() => this._openOnboardModal())}>
+                    <button class="toolbar-menu-item ${onboardCount > 0 ? 'has-badge' : ''}" role="menuitem" ?disabled=${!this._result} @click=${() => this._menuAction(() => this._openOnboardModal())}>
                       ${this._icon('user-plus')}
                       <span><span class="toolbar-menu-title">Nuevo ingreso</span><span class="toolbar-menu-desc">Solo Intermedio durante un rango</span></span>
+                      ${onboardCount > 0 ? html`<span class="toolbar-menu-badge">${onboardCount}</span>` : nothing}
                     </button>
                     <button class="toolbar-menu-item" role="menuitem" ?disabled=${!this._result} @click=${() => this._menuAction(() => this._toggleAllSummaries())}>
                       ${this._icon('list')}
@@ -1314,7 +1460,7 @@ export class HorariosFape extends LitElement {
                     </button>
                     <button class="toolbar-menu-item" role="menuitem" @click=${() => this._menuAction(() => this._onDownloadImage())}>
                       ${this._icon('image')}
-                      <span><span class="toolbar-menu-title">Imagen (.png)</span><span class="toolbar-menu-desc">Captura del horario en pantalla</span></span>
+                      <span><span class="toolbar-menu-title">Imagen (.jpg)</span><span class="toolbar-menu-desc">Captura del horario en pantalla</span></span>
                     </button>
                   </div>
                 `
@@ -1331,6 +1477,7 @@ export class HorariosFape extends LitElement {
         ${this._showOnboardModal && this._result ? this._renderOnboardModal(this._result) : nothing}
         ${this._showTeamModal ? this._renderTeamModal() : nothing}
         ${this._showPrevStateModal ? this._renderPrevStateModal() : nothing}
+        ${this._showCoverageModal && this._result ? this._renderCoverageModal(this._result) : nothing}
       </div>
     `;
   }
@@ -1648,6 +1795,87 @@ export class HorariosFape extends LitElement {
               @click=${this._saveOnboardModal}
             >
               Guardar
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ------------------------------------------------- modal Cubrir turno excepcional
+  private _renderCoverageModal(data: ScheduleResult) {
+    const pos = this._coverageTarget;
+    if (!pos) return nothing;
+    const key = posKey(pos);
+    const currentName = this._getSlot(data, pos);
+    if (currentName) {
+      return html`
+        <div class="modal-overlay" @click=${this._closeCoverageModal}>
+          <div class="modal" @click=${this._stopPropagation}>
+            <div class="modal-header">
+              <h3>Quitar del turno</h3>
+              <button class="modal-close" @click=${this._closeCoverageModal} aria-label="Cerrar">✕</button>
+            </div>
+            <p class="modal-hint">${pos.shift} · ${weekdayNameIso(pos.date)} ${this._ddmm(pos.date)}</p>
+            <p class="modal-hint"><strong>${currentName}</strong> está asignado acá.</p>
+            <p class="coverage-conflict-hint">
+              "Quitar" deja el ${this._ddmm(pos.date)} sin asignar (podés volver a elegir a alguien después, incluso
+              a ${currentName} de nuevo, si fue un error). "Quitar y marcar descanso" además registra ese día como
+              descanso de ${currentName} — caso excepcional, puede no coincidir con su descanso habitual de la
+              semana.
+            </p>
+            <div class="modal-actions">
+              <button class="btn btn-ghost" @click=${this._closeCoverageModal}>Cancelar</button>
+              <button class="btn btn-ghost" @click=${this._removeAssignmentOnly}>Quitar</button>
+              <button class="btn btn-primary" @click=${this._removeAssignment}>Quitar y marcar descanso</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    const alreadyCovered = this._manualCoveredKeys.has(key);
+    const candidates = this._team.filter(
+      (e) => e.disponible === true && !this._worksAnotherShiftThatDay(data, pos.date, pos, e.nombre),
+    );
+    const status = this._coverageEmployee ? this._fixedStatusThatDay(data, pos.date, this._coverageEmployee) : null;
+    return html`
+      <div class="modal-overlay" @click=${this._closeCoverageModal}>
+        <div class="modal" @click=${this._stopPropagation}>
+          <div class="modal-header">
+            <h3>Cubrir turno excepcional</h3>
+            <button class="modal-close" @click=${this._closeCoverageModal} aria-label="Cerrar">✕</button>
+          </div>
+          <p class="modal-hint">${pos.shift} · ${weekdayNameIso(pos.date)} ${this._ddmm(pos.date)}</p>
+          ${this._calendarWarning ? html`<div class="drag-warning">⚠ ${this._calendarWarning}</div>` : nothing}
+          ${candidates.length === 0
+            ? html`<p class="modal-hint">No hay colaboradores disponibles para asignar.</p>`
+            : html`
+                <div class="vacation-fields">
+                  <div class="field">
+                    <label for="coverageEmployee">Colaborador</label>
+                    <select id="coverageEmployee" @change=${this._onCoverageEmployeeChange}>
+                      ${candidates.map((e) => {
+                        const st = this._fixedStatusThatDay(data, pos.date, e.nombre);
+                        const label = st ? `${e.nombre} — ${st}` : e.nombre;
+                        return html`<option value=${e.nombre} .selected=${e.nombre === this._coverageEmployee}>${label}</option>`;
+                      })}
+                    </select>
+                  </div>
+                </div>
+                ${status
+                  ? html`<p class="coverage-conflict-hint">${this._coverageEmployee} ${status} el ${pos.date}. Podés asignarlo igual.</p>`
+                  : nothing}
+                <div class="modal-actions">
+                  <button class="btn btn-ghost" @click=${this._closeCoverageModal}>Cancelar</button>
+                  <button class="btn btn-primary" @click=${this._confirmCoverageAssign}>
+                    ${status ? 'Asignar de todas formas' : 'Asignar'}
+                  </button>
+                </div>
+              `}
+          <div class="coverage-actions-secondary">
+            <p>¿Se cubre por fuera del sistema (otra tienda, refuerzo)?</p>
+            <button class="btn btn-ghost" @click=${this._toggleGapCovered}>
+              ${alreadyCovered ? 'Quitar marca' : 'Marcar como cubierto'}
             </button>
           </div>
         </div>
@@ -1979,6 +2207,11 @@ export class HorariosFape extends LitElement {
     }, 3000);
   }
 
+  private _dismissDragWarning = (): void => {
+    clearTimeout(this._dragWarningTimer);
+    this._dragWarning = null;
+  };
+
   private _flash(keys: string[]): void {
     this._flashKeys = new Set(keys);
     clearTimeout(this._flashTimer);
@@ -2200,10 +2433,19 @@ export class HorariosFape extends LitElement {
     const todayIsoStr = todayIso();
 
     return html`
-      ${this._dragWarning ? html`<div class="drag-warning">⚠ ${this._dragWarning}</div>` : nothing}
+      ${this._dragWarning
+        ? html`<div class="toast-stack">
+            <div class="toast" role="status" aria-live="polite">
+              ${this._icon('alert-triangle', 16)}
+              <span>${this._dragWarning}</span>
+              <button class="toast-close" @click=${this._dismissDragWarning} aria-label="Cerrar aviso">✕</button>
+            </div>
+          </div>`
+        : nothing}
       <div class="weeks-wrap">
         ${data.weeks.map((week, weekIndex) => {
           const isCurrent = weekIndex === currentWeek;
+          const onboardEmployee = this._onboardingEmployeeForWeek(week);
           return html`
             <div class="week-block ${isCurrent ? 'is-current' : ''}">
               <div class="week-head">
@@ -2233,7 +2475,13 @@ export class HorariosFape extends LitElement {
                                 ><span class="turno-icon ${TURNO_ICON[s]?.cls ?? ''}" aria-hidden="true"
                                   >${TURNO_ICON[s] ? this._icon(TURNO_ICON[s]!.icon, 16) : nothing}</span
                                 ><span class="turno-text"
-                                  ><span class="turno-name">${s}</span
+                                  ><span class="turno-name"
+                                    >${s}${s === INTERMEDIO && onboardEmployee
+                                      ? html`<span
+                                          class="onboard-active-dot"
+                                          title="Nuevo ingreso: ${onboardEmployee.nombre} (${this._ddmm(onboardEmployee.nuevo_ingreso!.inicio)} – ${this._ddmm(onboardEmployee.nuevo_ingreso!.fin)})"
+                                        ></span>`
+                                      : nothing}</span
                                   ><span class="turno-hours">${SHIFT_HOURS[s] ?? ''}</span></span
                                 ></span
                               ></th
@@ -2257,7 +2505,8 @@ export class HorariosFape extends LitElement {
                                   const pos: CellPos = { date: d, shift: s, index: i };
                                   const key = posKey(pos);
                                   const isActiveNow = !!name && isToday && weekIndex === currentWeek && isTurnoActiveAt(s, now);
-                                  let cls = weekendCls;
+                                  const covered = this._manualCoveredKeys.has(key);
+                                  let cls = `${weekendCls} cell-coverable`;
                                   if (i === 0) cls += ' day-start';
                                   if (cap > 1 && i === 0) cls += ' sub-first';
                                   else if (cap > 1 && i === cap - 1) cls += ' sub-last';
@@ -2265,6 +2514,8 @@ export class HorariosFape extends LitElement {
                                   if (name) {
                                     cls += ` cell-${s}`;
                                     text = name;
+                                  } else if (covered) {
+                                    cls += ' cell-empty';
                                   } else if (isGap) {
                                     cls += ' cell-gap';
                                     text = 'SIN COBERTURA';
@@ -2273,47 +2524,55 @@ export class HorariosFape extends LitElement {
                                   }
                                   if (this._dragOverKey === key) cls += ' drag-over';
                                   if (this._flashKeys.has(key)) cls += ' swap-flash';
+                                  const showManualDot = (!!name && this._manualAssignedKeys.has(key)) || (!name && covered);
                                   return html`<td
                                     class=${cls}
                                     title=${name ?? nothing}
                                     draggable=${name ? 'true' : 'false'}
+                                    @click=${() => this._openCoverageModal(pos)}
                                     @dragstart=${this._onNameDragStart(pos)}
                                     @dragend=${this._onDragEnd}
                                     @dragover=${this._onCellDragOver}
                                     @dragenter=${this._onCellDragEnter(pos)}
                                     @dragleave=${this._onCellDragLeave(pos)}
                                     @drop=${this._onCellDrop(pos)}
-                                    ><span class="name-chip${isActiveNow ? ' chip-active-now' : ''}">${text}</span></td
+                                    ><span class="name-chip${isActiveNow ? ' chip-active-now' : ''}">${text}${showManualDot ? html`<span class="manual-dot" title="Asignación manual excepcional"></span>` : nothing}</span></td
                                   >`;
                                 });
                               }
                               const pos: CellPos = { date: d, shift: s, index: 0 };
                               const key = posKey(pos);
+                              const covered = this._manualCoveredKeys.has(key);
                               const singleName = people.length === 1 ? people[0]! : '';
                               const isActiveNow = people.length > 0 && isToday && weekIndex === currentWeek && isTurnoActiveAt(s, now);
-                              let cls = `${weekendCls} day-start`;
+                              let cls = `${weekendCls} day-start cell-coverable`;
                               let text: string;
                               if (people.length > 0) {
                                 cls += ` cell-${s}`;
                                 text = people.join(', ');
+                              } else if (covered) {
+                                cls += ' cell-empty';
+                                text = '********';
                               } else {
                                 cls += ' cell-gap';
                                 text = 'SIN COBERTURA';
                               }
                               if (this._dragOverKey === key) cls += ' drag-over';
                               if (this._flashKeys.has(key)) cls += ' swap-flash';
+                              const showManualDot = (people.length > 0 && this._manualAssignedKeys.has(key)) || (people.length === 0 && covered);
                               return html`<td
                                 class=${cls}
                                 colspan=${maxCap}
                                 title=${people.length > 0 ? text : nothing}
                                 draggable=${singleName ? 'true' : 'false'}
+                                @click=${() => this._openCoverageModal(pos)}
                                 @dragstart=${this._onNameDragStart(pos)}
                                 @dragend=${this._onDragEnd}
                                 @dragover=${this._onCellDragOver}
                                 @dragenter=${this._onCellDragEnter(pos)}
                                 @dragleave=${this._onCellDragLeave(pos)}
                                 @drop=${this._onCellDrop(pos)}
-                                ><span class="name-chip${isActiveNow ? ' chip-active-now' : ''}">${text}</span></td
+                                ><span class="name-chip${isActiveNow ? ' chip-active-now' : ''}">${text}${showManualDot ? html`<span class="manual-dot" title="Asignación manual excepcional"></span>` : nothing}</span></td
                               >`;
                             })}
                           </tr>

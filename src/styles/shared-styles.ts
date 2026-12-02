@@ -70,21 +70,27 @@ export const sharedStyles = css`
 
     /* Soft UI (rediseño 2026-11-16), solo vista moderna. */
     --soft-bg: #f4f5fa;
-    --weekend-coral: #fff5f1;
-    --weekend-coral-border: #f8dfd5;
+    --weekend-coral: #ffe9dc;
+    --weekend-coral-border: #f3c9b4;
     --weekend-coral-ink: #b94a36;
     /* Celdas del cuerpo de fin de semana (confirmado 2026-11-17): más
        claro que la cabecera (--weekend-coral), mismo criterio que ya se
        usa para feriados (cabecera más saturada, celdas casi blancas). */
     --weekend-row-bg: #fffcfa;
     --weekend-chip: #ffe7de;
-    --holiday-header-bg: #fff3df;
+    --holiday-header-bg: #ffe7c2;
     --holiday-header-text: #8a642b;
     --holiday-header-text-secondary: #a17c43;
-    --holiday-header-border: #f0ddbd;
+    --holiday-header-border: #e8c99a;
     --holiday-cell-bg: #fffcf6;
     --holiday-divider: #f0e8da;
     --holiday-badge-bg: #fce8bd;
+    --onboard-dot: #4f7cff;
+    --onboard-dot-ring: #2e4fa8;
+    --manual-dot: #d97706;
+    --manual-dot-ring: #92400e;
+    --override-warn-bg: #fef3e2;
+    --override-warn-border: #fcd9a8;
     --ok-green-bg: #e1f5e9;
     --ok-green: #1e9e5a;
     --soft-shadow: 0 6px 20px rgba(23, 43, 77, 0.06);
@@ -395,6 +401,9 @@ export const sharedStyles = css`
     text-align: left;
     cursor: pointer;
   }
+  .toolbar-menu-item.has-badge {
+    grid-template-columns: 18px 1fr auto;
+  }
   .toolbar-menu-item svg {
     color: var(--text-muted);
   }
@@ -417,6 +426,20 @@ export const sharedStyles = css`
     display: block;
     font-size: 12px;
     color: var(--text-muted);
+  }
+  .toolbar-menu-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+    font-weight: 600;
   }
   .toolbar-menu-sep {
     height: 1px;
@@ -527,6 +550,16 @@ export const sharedStyles = css`
      export real). */
   .app.capturing .name-chip {
     transition: none;
+  }
+  /* El punto de "asignación manual excepcional" es solo para la pantalla en
+     vivo: la exportación a imagen no debe mostrarlo (pedido explícito del
+     usuario, 2026-11-19). Selector ".app.capturing" por la misma razón de
+     especificidad que las reglas de arriba: ".manual-dot" ya está scopeado
+     bajo ".table-modern .manual-dot" (dos clases), así que hace falta
+     ".app.capturing .manual-dot" (tres clases) para ganarle por
+     especificidad, no por orden de aparición en el archivo. */
+  .app.capturing .manual-dot {
+    display: none;
   }
 
   /* ---------------------------------------------------------- pills & buttons */
@@ -1058,6 +1091,97 @@ export const sharedStyles = css`
     font-size: 13px;
     font-weight: 600;
   }
+  .coverage-conflict-hint {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--manual-dot-ring);
+    background: var(--override-warn-bg);
+    border: 1px solid var(--override-warn-border);
+    border-radius: var(--radius);
+    padding: 8px 10px;
+  }
+  .coverage-actions-secondary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    margin-top: 4px;
+  }
+  .coverage-actions-secondary p {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin: 0;
+    max-width: 260px;
+  }
+  /* Cursor de clic en celdas "SIN COBERTURA" cubribles — SIN scope a
+     .table-modern a propósito: la funcionalidad de cobertura manual
+     excepcional funciona en las dos vistas (confirmado 2026-11-19). */
+  .cell-coverable {
+    cursor: pointer;
+  }
+  .toast-stack {
+    position: fixed;
+    left: 50%;
+    bottom: 28px;
+    transform: translateX(-50%);
+    z-index: 150;
+    pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: min(90vw, 440px);
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: var(--danger-bg);
+    color: var(--danger);
+    border: 1px solid #f3c6c0;
+    box-shadow: 0 10px 30px rgba(31, 39, 51, 0.18);
+    font-size: 13px;
+    font-weight: 600;
+    animation: toast-in 220ms ease-out;
+  }
+  .toast svg {
+    flex: none;
+  }
+  .toast span {
+    flex: 1;
+  }
+  .toast-close {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    padding: 0;
+    opacity: 0.7;
+  }
+  .toast-close:hover {
+    opacity: 1;
+    background: rgba(0, 0, 0, 0.06);
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
   .schedule-table thead th {
     position: sticky;
     top: 0;
@@ -1347,6 +1471,40 @@ export const sharedStyles = css`
     border-radius: 50%;
     background: var(--holiday-badge-bg);
     box-shadow: 0 0 0 1px var(--holiday-header-text);
+  }
+  /* Punto de "nuevo ingreso" junto al nombre del turno Intermedio, visible
+     solo en la semana que le toca (confirmado 2026-11-19). Igual patrón que
+     ".holiday-dot": oculto por defecto, visible solo en la vista moderna. */
+  .onboard-active-dot {
+    display: none;
+  }
+  .table-modern .onboard-active-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 6px;
+    border-radius: 50%;
+    background: var(--onboard-dot);
+    box-shadow: 0 0 0 1px var(--onboard-dot-ring);
+    vertical-align: middle;
+  }
+  /* Punto de "cobertura manual excepcional" (confirmado 2026-11-19) —
+     mismo patrón que ".onboard-active-dot": oculto por defecto, visible
+     solo en la vista moderna. La funcionalidad (clic, modal, asignación)
+     funciona en las dos vistas; solo este rastro decorativo es exclusivo
+     de ".table-modern". */
+  .manual-dot {
+    display: none;
+  }
+  .table-modern .manual-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 6px;
+    border-radius: 50%;
+    background: var(--manual-dot);
+    box-shadow: 0 0 0 1px var(--manual-dot-ring);
+    vertical-align: middle;
   }
   .table-modern .d-text {
     display: inline-block;

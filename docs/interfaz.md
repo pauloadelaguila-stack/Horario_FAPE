@@ -21,7 +21,7 @@ Decisiones de esta especificación que **pisan cosas confirmadas antes**
 (valen las nuevas, son posteriores y explícitas):
 
 - Cabecera de Sábado/Domingo: **coral tenue** (`--weekend-coral`
-  #FFF5F1, texto #B94A36) con ícono chico; ya no rojo profundo. El
+  #FFE9DC, texto #B94A36) con ícono chico; ya no rojo profundo. El
   pedido anterior ("mantener el rojo") quedó reemplazado por este.
   Toda la columna va en coral y sus píldoras en `--weekend-chip`.
 - Botón "Generar horario" en moderna: **relleno rojo en cápsula** (antes
@@ -78,10 +78,10 @@ Antes, un feriado tenía cabecera blanca con borde rojo grueso, y si caía
 sábado o domingo ese borde tapaba el coral del fin de semana. Ahora:
 
 - **Feriado en día laborable (lunes a viernes)**: paleta "champagne"
-  suave. Cabecera con fondo `--holiday-header-bg` (#FFF3DF), texto de la
+  suave. Cabecera con fondo `--holiday-header-bg` (#FFE7C2), texto de la
   fecha `--holiday-header-text` (#8A642B), nombre del día
   `--holiday-header-text-secondary` (#A17C43) y borde
-  `--holiday-header-border` (#F0DDBD). Las 4 celdas del cuerpo de esa
+  `--holiday-header-border` (#E8C99A). Las 4 celdas del cuerpo de esa
   columna van con fondo `--holiday-cell-bg` (#FFFCF6, casi imperceptible)
   y separadores `--holiday-divider` (#F0E8DA). A diferencia de antes, ahora
   se tiñen también las celdas, no solo la cabecera. Un ícono pequeño de
@@ -149,7 +149,7 @@ en el horario. Solo CSS + qué días llevan la clase `weekend-col`.
   finalmente su propia especificación pidió coral. No volver al gris.
 - **Celdas del cuerpo más claras que la cabecera** (confirmado
   2026-11-17): la cabecera del fin de semana usa `--weekend-coral`
-  (#fff5f1) y las celdas de datos un tono nuevo y más claro,
+  (#ffe9dc) y las celdas de datos un tono nuevo y más claro,
   `--weekend-row-bg` (#fffcfa) — mismo criterio ya usado para feriados
   (cabecera más saturada, celdas casi blancas), para que la fila no se
   vea plana contra la cabecera. Solo toca
@@ -308,8 +308,12 @@ control propio):
    que sigue habiendo 3 validaciones (no 2 turnos el mismo día, no turno
    sin cobertura, no pisar descanso/vacaciones/feriado) — no quitar
    ninguna sin que el usuario lo pida.
-3. **Botón "Descargar" (imagen)**: captura `.tab-panel.active` como PNG
-   con `html-to-image` (`toPng`), conservando colores/diseño.
+3. **Botón "Descargar" (imagen)**: captura `.tab-panel.active` como JPG
+   con `html-to-image` (`toJpeg`, calidad 0.95; antes PNG), conservando
+   colores/diseño. Cambio confirmado 2026-11-23 por pedido explícito del
+   usuario. Como JPEG no tiene transparencia, `backgroundColor: '#ffffff'`
+   es obligatorio. El archivo se descarga como `Horario_TI_<fecha>.jpg` y el
+   ítem del menú Exportar dice "Imagen (.jpg)".
    `_onDownloadImage` agrega momentáneamente la clase `.capturing` al
    contenedor `.app` antes de medir/capturar, porque las tablas
    semanales tienen su propio scroll horizontal
@@ -776,3 +780,192 @@ momento. Solo presentación; no toca el motor ni el Excel.
 - **No reintroducir**: un `setInterval` que llame a `generate()` (refrescar
   el horario cada 30 s sería un bug), ni aplicar el resaltado a la vista
   original o a los exportes.
+
+### Cabecera coral de fin de semana: un poco más oscura (2026-11-18)
+
+A pedido del usuario, se oscureció levemente la cabecera coral de
+Sábado/Domingo en la vista moderna: `--weekend-coral` pasa de
+`#fff5f1` a `#ffe9dc`, y `--weekend-coral-border` de `#f8dfd5` a
+`#f3c9b4`. No cambia `--weekend-coral-ink` (#b94a36, texto), ni
+`--weekend-row-bg` (celdas del cuerpo), ni `--weekend-chip`
+(píldoras). Solo afecta la cabecera (`th.weekend-col`), no las
+celdas de datos.
+
+### Cabecera champagne de feriados: un poco más oscura (2026-11-18)
+
+A pedido del usuario, se oscureció levemente la cabecera champagne de
+feriado en día laborable, en la misma magnitud que ya se hizo con la
+cabecera coral de fin de semana: `--holiday-header-bg` pasa de
+`#fff3df` a `#ffe7c2`, y `--holiday-header-border` de `#f0ddbd` a
+`#e8c99a`. No cambia `--holiday-header-text` (#8a642b),
+`--holiday-header-text-secondary` (#a17c43), `--holiday-cell-bg`
+(celdas del cuerpo) ni `--holiday-badge-bg` (píldoras/indicador en
+modales). Solo afecta la cabecera (`th.holiday-col` en día
+laborable, sin fin de semana). Cuando el feriado además cae
+sábado/domingo, sigue ganando `--weekend-coral` sin cambios por esta
+tarea (paletas distintas a propósito, no se unifican).
+
+### Identificar nuevo ingreso en la tabla y el menú (confirmado 2026-11-19)
+
+Dos señales discretas, sin texto adicional en la tabla, para que se note
+quién está en curva de aprendizaje sin competir visualmente con el resto:
+
+- **Punto junto a "Intermedio"**: en `_renderPorTurnoTab`
+  (`src/components/horarios-fape.ts`), cada fila de turno calcula, por
+  semana, si hay alguien en nuevo ingreso con `_onboardingEmployeeForWeek`.
+  Cuando el turno de la fila es Intermedio y esa semana tiene a alguien en
+  curva de aprendizaje, aparece un punto (`.onboard-active-dot`) después del
+  nombre del turno, con tooltip ("Nuevo ingreso: Nombre (dd/mm – dd/mm)").
+  `_onboardingEmployeeForWeek` usa la misma fórmula de overlap que el motor
+  (`engine.ts`): `nuevo_ingreso.inicio <= isoSat && nuevo_ingreso.fin >=
+  isoMon`, comparando contra el lunes y el sábado de esa semana — no es un
+  chequeo día a día, es toda la semana si el rango la toca. El punto es
+  **solo de la vista moderna**: mismo patrón que `.holiday-dot` (oculto por
+  defecto, visible bajo `.table-modern`). Variables nuevas en
+  `shared-styles.ts`: `--onboard-dot` (relleno) y `--onboard-dot-ring`
+  (contorno).
+- **Píldora de conteo en el menú**: el ítem "Nuevo ingreso" del menú
+  flotante de Configuración muestra, a la derecha, cuántas personas tienen
+  un rango de nuevo ingreso activo ahora mismo (`_onboardCount`, cuenta
+  `_team` con `nuevo_ingreso` definido). Se oculta cuando el conteo es 0. A
+  diferencia del punto de la tabla, esta píldora es **visible en las dos
+  vistas** (el menú flotante es compartido), así que usa los tokens base
+  del `:host` (`--surface-2`, `--text-muted`, `--border`), no la paleta de
+  la vista moderna.
+  La 3ª columna del grid (`grid-template-columns: 18px 1fr auto`) vive en
+  un modificador `.toolbar-menu-item.has-badge`, aplicado solo al botón
+  "Nuevo ingreso" cuando el conteo es mayor a 0, y no en la regla compartida
+  `.toolbar-menu-item`; así no se corre el texto de los demás ítems del menú
+  (CyberDays, Vacaciones, etc.) ni un píxel.
+
+Se consideró y se descartó teñir toda la fila de Intermedio durante esa
+semana: leía como "color por turno en las celdas", algo que el proyecto
+evita a propósito (ver la paleta moderna en `CLAUDE.md`). El punto discreto
+cumple lo mismo sin ese efecto.
+
+### Aviso de drag-and-drop como toast flotante (confirmado 2026-11-19)
+
+El campo `_dragWarning` vive FUERA de cualquier modal (arriba de las
+tarjetas de semana, en `_renderPorTurnoTab`), así que es el único de
+los 3 avisos (`_dragWarning`/`_calendarWarning`/`_teamWarning`) que
+pasó a toast. `_calendarWarning` y `_teamWarning` son validaciones de
+formulario DENTRO de un modal (Vacaciones/Nuevo ingreso/Equipo dev):
+ahí el banner inline (`.drag-warning`, sin cambios) sigue siendo el
+patrón correcto porque el aviso tiene que quedarse pegado al campo que
+lo generó, no flotar sobre toda la pantalla.
+
+El toast usa clases nuevas (`.toast-stack`/`.toast`/`.toast-close`),
+separadas de `.drag-warning` que sigue intacta y en uso por los otros
+dos avisos. Reutiliza los tokens `--danger`/`--danger-bg` ya
+existentes (mismo color que el banner de siempre) y no está scopeado a
+ninguna vista — se ve igual en `modern` y en `original`, mismo criterio
+que ya tenía `.drag-warning`, así que no se duplicó render.
+
+Posición fija, centrado abajo (`bottom: 28px`), `z-index: 150`: por
+encima de `.floating-actions` (40) y de los modales (100) a propósito
+— un aviso transitorio de drag-and-drop tiene que verse incluso con un
+modal abierto o con los menús flotantes a la vista. Se sigue
+autocerrando a los 3s con el mismo timer de `_showDragWarning` (sin
+cambios); ahora además hay un botón ✕ (`_dismissDragWarning`) para
+cerrarlo antes, que limpia el timer para no pisar un estado ya
+limpiado.
+
+### Cobertura manual excepcional de turnos sin cobertura (confirmado 2026-11-19)
+
+Problema que resuelve: cuando un turno queda "SIN COBERTURA" (0
+personas) ese día, a veces no hay forma de cubrirlo con el
+drag-and-drop existente — porque todos los demás turnos de ese día ya
+están al mínimo (cualquier swap dejaría OTRO turno en 0, así que las
+validaciones normales lo bloquean) o porque la única persona libre
+está de descanso/vacaciones/feriado ese día y, por lo tanto, no
+aparece como celda arrastrable en esta tabla (no tiene ninguna celda
+con turno asignado ese día desde la cual arrastrarse). Esta
+herramienta es una vía EXCEPCIONAL, separada del drag-and-drop, para
+esos casos límite.
+
+Clic en una celda "SIN COBERTURA" (o en una ya marcada como cubierta,
+ver más abajo — `cell-coverable`, ambas con cursor de clic) abre el
+modal "Cubrir turno excepcional" (`_renderCoverageModal`):
+
+- **Asignar a alguien** (`<select>` + botón "Asignar"/"Asignar de
+  todas formas"): la lista excluye a quien ya trabaja otro turno ese
+  mismo día (`_worksAnotherShiftThatDay`, eso sigue bloqueado siempre,
+  no tiene sentido permitirlo). A diferencia del drag-and-drop normal
+  — que SIEMPRE bloquea pisar descanso/vacaciones/feriado — este modal
+  SÍ permite elegir a alguien con un estado fijo ese día
+  (`_fixedStatusThatDay`): se muestra un aviso inline
+  (`.coverage-conflict-hint`, paleta `--override-warn-bg`/
+  `--override-warn-border`/`--manual-dot-ring`) y el botón cambia su
+  texto a "Asignar de todas formas" — es un override explícito, no un
+  descuido. Al confirmar (`_confirmCoverageAssign`) escribe en
+  `turnos_por_dia` y en `grid` igual que un swap normal, y agrega la
+  clave de la celda a `_manualAssignedKeys`.
+- **Marcar como cubierto** (`_toggleGapCovered`, acción separada, sin
+  elegir a nadie): la celda pasa de la alerta roja "SIN COBERTURA" a la
+  placa neutra "********", pensada para cuando la cobertura real pasó
+  por fuera del sistema (otra tienda, refuerzo externo). Agrega la
+  clave a `_manualCoveredKeys`; un segundo clic en la misma celda la
+  vuelve a abrir y permite "Quitar marca" para deshacerlo.
+
+Ninguna de las dos acciones toca las 3 validaciones del drag-and-drop
+existente (`_swapAssignments`): siguen intactas para el uso normal de
+arrastrar y soltar. Esto es un camino alternativo, no un reemplazo.
+
+Rastro visual: `.manual-dot`, un punto discreto junto al nombre o junto
+a "********" (`showManualDot` en `_renderPorTurnoTab`), para no perder
+que ahí hubo una asignación o una marca manual — mismo lenguaje visual
+que `.onboard-active-dot` y mismo patrón de scope: oculto por defecto,
+visible solo bajo `.table-modern`. Importante: ese scope es SOLO del
+punto decorativo — la funcionalidad en sí (el clic en la celda, el
+modal, asignar o marcar como cubierto) funciona igual en las dos
+vistas (`modern` y `original`), porque el problema que resuelve no es
+exclusivo de una vista. La regla `.cell-coverable { cursor: pointer }`
+tampoco está scopeada, a propósito, por el mismo motivo.
+
+Extensión (confirmado 2026-11-19): ahora clic en CUALQUIER celda con
+alguien asignado (no solo las huecas) abre el mismo modal, pero en
+modo "Quitar del turno" (`_renderCoverageModal` distingue el modo según
+si `_getSlot` devuelve un nombre). Al confirmar (`_removeAssignment`),
+esa persona sale de esa celda en `turnos_por_dia` y ese día queda como
+descanso suyo en `grid` — caso excepcional, puede no coincidir con el
+régimen de descanso normal de la semana, y no valida "no dejar el turno
+en 0" ni "un descanso por semana" (mismo criterio de override explícito
+que ya tiene la asignación manual). El "Resumen de la semana" ya lo
+refleja solo, porque lee `grid` en vivo, PERO el conteo "turnos" de ese
+resumen sigue siendo el valor estático de `stats` que no se recalcula
+(mismo límite ya aceptado y documentado para el drag-and-drop, sección
+"Drag and drop en Por turno" de este mismo archivo).
+
+`_manualAssignedKeys` y `_manualCoveredKeys` se reinician a un `Set`
+vacío en cada `generate()` nuevo (junto con `this._result = null`):
+una regeneración (cambio de equipo, vacaciones, fecha, feriados)
+produce una grilla distinta, así que las claves (`posKey`, que
+combina fecha + turno + sub-columna) de un horario anterior ya no
+corresponden a nada.
+
+Alcance a propósito: esto SOLO vive en la vista "Por turno" en vivo.
+El Excel (`excel-export.ts`) y la pestaña "Alertas" (sin UI hoy) no se
+tocaron — siguen mostrando el hueco real tal cual lo generó el motor,
+sin ningún rastro de estas asignaciones o marcas manuales.
+
+Segunda extensión (confirmado 2026-11-19): el modo "Quitar del turno"
+ahora ofrece DOS botones en vez de uno. "Quitar" (`_removeAssignmentOnly`)
+saca a la persona de la celda y deja ese día como `SIN_ASIGNAR` en
+`grid` — no toca su descanso. "Quitar y marcar descanso"
+(`_removeAssignment`, el botón que ya existía) además registra ese día
+como descanso suyo. Son dos métodos separados a propósito (no uno
+parametrizado): casi iguales, pero el proyecto prefiere la duplicación
+chica a una abstracción prematura acá. Además, ahora TODA celda vacía
+de un turno que existe ese día es clickeable para abrir el modal de
+asignar — no solo el hueco real (`isGap`, "SIN COBERTURA"): también la
+celda ya cubierta manualmente y la celda "********" estructural (por
+ejemplo, la segunda sub-columna de un turno con capacidad 2 cuando solo
+queda 1 persona trabajando ahí tras un "Quitar"). Antes esa
+"********" estructural no abría nada, así que si alguien se equivocaba
+al quitar a una persona no había forma de volver a poner un nombre ahí;
+pedido explícito del usuario para poder deshacer un error y reacomodar
+el horario a mano con total libertad. La única celda que sigue sin
+abrir el modal es la de un turno que NO EXISTE ese día (ej. Intermedio
+un viernes) — ese `return` temprano con colspan no se tocó.
+
+En la captura de imagen (exportación con `html-to-image`, clase `.capturing`) el punto `.manual-dot` no se muestra — es una marca solo para uso en vivo, no para el export (pedido explícito del usuario, 2026-11-19). El Excel nunca mostró estos puntos (tiene su propia paleta, sin colores por celda).
